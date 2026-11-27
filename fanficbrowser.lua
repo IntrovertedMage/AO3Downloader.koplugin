@@ -8,7 +8,7 @@ local _ = require("gettext")
 local util = require("util")
 local FFIUtil = require("ffi/util")
 local AO3Manager = require("AO3_manager")
-local CustomFilterEditor = require("custom_filter_editor")
+local CustomFilterMenu = require("custom_filter_menu")
 local FanficBookmarkDialog = require("fanfic_bookmark_dialog")
 local T = FFIUtil.template
 
@@ -167,7 +167,7 @@ function FanficCardPage:init()
     if self.searchResult.filter then
         self.title_bar_left_icon = "../plugins/AO3Downloader.koplugin/filter-solid-full"
         self.title_bar_left_icon_tap_callback = function ()
-            CustomFilterEditor:show(self.searchResult.filter, function(filter) self:update(filter) end)
+            CustomFilterMenu:showEditor(self.searchResult.filter, function(filter) self:update(filter) end)
         end
     end
 
