@@ -9,6 +9,7 @@ local logger = require("logger")
 local _ = require("gettext")
 local AO3Manager = require("AO3_manager")
 local FanficMenuWidget = require("fanfic_menu_widget")
+local Widget = require("ui/widget/widget")
 
 function util.contains(tableValue, value, comparisonFunction)
     logger.dbg(tableValue)
@@ -57,14 +58,14 @@ local function deepcopy(orig, copies)
     return copy
 end
 
-local CustomFilterMenu = {}
+local CustomFilterEditor = Widget:extend{}
 
-function CustomFilterMenu:goBack()
+function CustomFilterEditor:goBack()
     self.menuWidget:onReturn()
     self.menuWidget:updateItems(1)
 end
 
-function CustomFilterMenu:checkboxWidget(title, options, settingValue)
+function CustomFilterEditor:checkboxWidget(title, options, settingValue)
     local excludeSettingValue = "exclude_" .. settingValue -- Corrected typo
     logger.dbg("exclude setting value:" .. excludeSettingValue)
     if self.filter[settingValue] == nil then
@@ -120,7 +121,7 @@ function CustomFilterMenu:checkboxWidget(title, options, settingValue)
     self.menuWidget:GoDownInMenu(title, menu_items, "Tap to add to add to filter, and again for exclude filter")
 end
 
-function CustomFilterMenu:textboxWidget(title, setting)
+function CustomFilterEditor:textboxWidget(title, setting)
     local inputDialog
     inputDialog = InputDialog:new({
         title = title,
@@ -154,7 +155,7 @@ function CustomFilterMenu:textboxWidget(title, setting)
     inputDialog:onShowKeyboard()
 end
 
-function CustomFilterMenu:selectionWidget(title, options, setting)
+function CustomFilterEditor:selectionWidget(title, options, setting)
     self.menuWidget.lock_return = true
     local menu_items = {}
     for __, option in pairs(options) do
@@ -170,7 +171,7 @@ function CustomFilterMenu:selectionWidget(title, options, setting)
     self.menuWidget:GoDownInMenu(title, menu_items, "Select option to filter by")
 end
 
-function CustomFilterMenu:tagSelectionWidget(title, tagCatagoryForSearch, settingValue)
+function CustomFilterEditor:tagSelectionWidget(title, tagCatagoryForSearch, settingValue)
     self.menuWidget.lock_return = true
     local excludeSettingValue = "exclude_" .. settingValue
 
@@ -339,7 +340,7 @@ function CustomFilterMenu:tagSelectionWidget(title, tagCatagoryForSearch, settin
     self.menuWidget:GoDownInMenu(title, refresh())
 end
 
-function CustomFilterMenu:tagSearchSelectionWidget(title, tagSearchResults, settingValue, refreshCallback)
+function CustomFilterEditor:tagSearchSelectionWidget(title, tagSearchResults, settingValue, refreshCallback)
     local menu_items = {}
     local excludeSettingValue = "exclude_" .. settingValue
 
@@ -384,7 +385,7 @@ function CustomFilterMenu:tagSearchSelectionWidget(title, tagSearchResults, sett
     self.menuWidget:GoDownInMenu(title, menu_items, "Tap tag to add to filter, again for exclude filter")
 end
 
-function CustomFilterMenu:singleTagSelection(title, tagCatagoryForSearch, settingValue)
+function CustomFilterEditor:singleTagSelection(title, tagCatagoryForSearch, settingValue)
     local inputDialog
     inputDialog = InputDialog:new({
         title = title,
@@ -424,7 +425,7 @@ function CustomFilterMenu:singleTagSelection(title, tagCatagoryForSearch, settin
     inputDialog:onShowKeyboard()
 end
 
-function CustomFilterMenu:singleTagSearchSelection(title, tagSearchResults, settingValue)
+function CustomFilterEditor:singleTagSearchSelection(title, tagSearchResults, settingValue)
     local menu_items = {}
 
     table.insert(menu_items, {
@@ -454,11 +455,11 @@ function CustomFilterMenu:singleTagSearchSelection(title, tagSearchResults, sett
     self.menuWidget:GoDownInMenu(title, menu_items)
 end
 
-function CustomFilterMenu:selectMainTag()
+function CustomFilterEditor:selectMainTag()
     self:singleTagSelection("Select main tag", "", "main_tag")
 end
 
-function CustomFilterMenu:OverwriteFilter(filter)
+function CustomFilterEditor:OverwriteFilter(filter)
     local filters = Config:readSetting("saved_filters", {})
 
 
@@ -474,7 +475,7 @@ function CustomFilterMenu:OverwriteFilter(filter)
     
 end
 
-function CustomFilterMenu:SaveFilters()
+function CustomFilterEditor:SaveFilters()
     local inputDialog
     inputDialog = InputDialog:new({
         title = "Enter title to save filter under",
@@ -533,7 +534,7 @@ function CustomFilterMenu:SaveFilters()
     inputDialog:onShowKeyboard()
 end
 
-function CustomFilterMenu:WorkTagsSubmenu()
+function CustomFilterEditor:WorkTagsSubmenu()
     local menu_items = {
         {
             text_func = function()
@@ -702,7 +703,7 @@ function CustomFilterMenu:WorkTagsSubmenu()
     self.menuWidget:GoDownInMenu("Create filter: Work Tags", menu_items)
 end
 
-function CustomFilterMenu:WorkInfoSubmenu()
+function CustomFilterEditor:WorkInfoSubmenu()
     local menu_items = {
         {
             text_func = function()
@@ -774,7 +775,7 @@ function CustomFilterMenu:WorkInfoSubmenu()
     self.menuWidget:GoDownInMenu("Create filter: Work Info", menu_items)
 end
 
-function CustomFilterMenu:WorkStatSubmenu()
+function CustomFilterEditor:WorkStatSubmenu()
     local menu_items = {
         {
             text_func = function()
@@ -812,7 +813,7 @@ function CustomFilterMenu:WorkStatSubmenu()
     self.menuWidget:GoDownInMenu("Create filter: Work Stats", menu_items)
 end
 
-function CustomFilterMenu:selectCompletionStatus()
+function CustomFilterEditor:selectCompletionStatus()
     local title = "Select Completion Status"
 
     local options = {
@@ -835,7 +836,7 @@ function CustomFilterMenu:selectCompletionStatus()
     self:selectionWidget(title, options, setting)
 end
 
-function CustomFilterMenu:selectCrossovers()
+function CustomFilterEditor:selectCrossovers()
     local title = "Select Crossover filter"
 
     local options = {
@@ -858,7 +859,7 @@ function CustomFilterMenu:selectCrossovers()
     self:selectionWidget(title, options, setting)
 end
 
-function CustomFilterMenu:selectSingleChapter()
+function CustomFilterEditor:selectSingleChapter()
     local title = "Select chapter count filter"
 
     local options = {
@@ -877,7 +878,7 @@ function CustomFilterMenu:selectSingleChapter()
     self:selectionWidget(title, options, setting)
 end
 
-function CustomFilterMenu:selectRating()
+function CustomFilterEditor:selectRating()
     local title = "Select Rating"
 
     local options = {
@@ -912,35 +913,35 @@ function CustomFilterMenu:selectRating()
     self:selectionWidget(title, options, setting)
 end
 
-function CustomFilterMenu:selectWordCount()
+function CustomFilterEditor:selectWordCount()
     local title = "Enter Word Count Range (amount or <amount or >amount or min-max)"
     local setting = "word_count"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectLanguage()
+function CustomFilterEditor:selectLanguage()
     local title = "Enter language id (eg en for English, es for Spanish)"
     local setting = "language_id"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectDateFrom()
+function CustomFilterEditor:selectDateFrom()
     local title = "Enter date updated from (YYYY-MM-DD)"
     local setting = "date_from"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectDateTo()
+function CustomFilterEditor:selectDateTo()
     local title = "Enter date updated to (YYYY-MM-DD)"
     local setting = "date_to"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectedFandoms()
+function CustomFilterEditor:selectedFandoms()
     self:tagSelectionWidget("Select Fandoms", "Fandom", "fandom_names")
 end
 
-function CustomFilterMenu:selectWarnings()
+function CustomFilterEditor:selectWarnings()
     local title = "Select warnings"
     local menu_items = {
         {
@@ -973,7 +974,7 @@ function CustomFilterMenu:selectWarnings()
     self:checkboxWidget(title, menu_items, setting)
 end
 
-function CustomFilterMenu:selectCatagories()
+function CustomFilterEditor:selectCatagories()
     local title = "Select catagories"
     local options = {
         {
@@ -1005,43 +1006,43 @@ function CustomFilterMenu:selectCatagories()
     self:checkboxWidget(title, options, setting)
 end
 
-function CustomFilterMenu:selectCharacters()
+function CustomFilterEditor:selectCharacters()
     self:tagSelectionWidget("Select character tags", "Character", "characters")
 end
 
-function CustomFilterMenu:selectRelationships()
+function CustomFilterEditor:selectRelationships()
     self:tagSelectionWidget("Select Relationship tags", "Relationship", "relationships")
 end
 
-function CustomFilterMenu:selectAdditionalTags()
+function CustomFilterEditor:selectAdditionalTags()
     self:tagSelectionWidget("Select Additional tags", "Freeform", "additional_tags")
 end
 
-function CustomFilterMenu:selectHits()
+function CustomFilterEditor:selectHits()
     local title = "Enter Hits Range (amount or <amount or >amount or min-max)"
     local setting = "hits"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectKudos()
+function CustomFilterEditor:selectKudos()
     local title = "Enter Kudos Range (amount or <amount or >amount or min-max)"
     local setting = "kudos"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectComments()
+function CustomFilterEditor:selectComments()
     local title = "Enter Comment Count Range (amount or <amount or >amount or min-max)"
     local setting = "comments"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectBookmarks()
+function CustomFilterEditor:selectBookmarks()
     local title = "Enter Bookmark Count Range (amount or <amount or >amount or min-max)"
     local setting = "bookmarks"
     self:textboxWidget(title, setting)
 end
 
-function CustomFilterMenu:selectSortBy()
+function CustomFilterEditor:selectSortBy()
     local title = "Select value to sort by"
     local options = {
         {
@@ -1085,16 +1086,9 @@ function CustomFilterMenu:selectSortBy()
     self:selectionWidget(title, options, setting)
 end
 
-function CustomFilterMenu:showEditor(filter, searchCallback)
+function CustomFilterEditor:init()
 
-    self.menu = false
-
-    self:showEditorMenu(filter,searchCallback)
-end
-
-function CustomFilterMenu:showEditorMenu(filter, searchCallback)
-
-    self.filter = deepcopy(filter)
+    self.filter = deepcopy(self.filter)
 
     local filterMenuOptions = {
         {
@@ -1166,8 +1160,10 @@ function CustomFilterMenu:showEditorMenu(filter, searchCallback)
         {
             text = "\u{f002} Execute Search",
             callback = function()
-                searchCallback(self.filter)
-                UIManager:close(self.menuWidget)
+                self:searchCallback(self.filter)
+                if not self.menu then
+                    UIManager:close(self.menuWidget)
+                end
             end,
         },
     }
@@ -1205,6 +1201,7 @@ function CustomFilterMenu:showEditorMenu(filter, searchCallback)
     local title = "Edit filter" .. (self.filter.title and ": " .. self.filter.title or "")
 
     if self.menuWidget then
+        self.menu = true
         self.menuWidget:GoDownInMenu(title, filterMenuOptions)
     else
         self.menuWidget = FanficMenuWidget:new({
@@ -1216,11 +1213,17 @@ function CustomFilterMenu:showEditorMenu(filter, searchCallback)
 
 end
 
+local CustomFilterMenu = {}
+
+function CustomFilterMenu:showEditor(filter, searchCallback)
+    CustomFilterEditor:new{
+        filter = filter,
+        searchCallback = searchCallback
+    }
+end
+
 function CustomFilterMenu:show(menuWidget)
     self.menuWidget = menuWidget
-
-    self.menu = true
-
     self.menuWidget:GoDownInMenu("Select filter", self:refreshMainMenu())
 end
 
@@ -1229,7 +1232,12 @@ function CustomFilterMenu:refreshMainMenu()
         {
             text = "+ Create new filter",
             callback = function()
-                self:showEditorMenu({}, function (filter) self:executeSearch(filter) end)
+                CustomFilterEditor:new{
+                    menuWidget = self.menuWidget,
+                    filter = {},
+                    searchCallback = function (filter) self:executeSearch(filter) end,
+                    refreshMainMenu = function () return self:refreshMainMenu() end
+                }
             end,
         },
     }
@@ -1259,7 +1267,12 @@ function CustomFilterMenu:refreshMainMenu()
                             {
                                 text = "Edit filter",
                                 callback = function()
-                                    self:showEditorMenu(filter, function(filter) CustomFilterMenu:executeSearch(filter) end)
+                                    CustomFilterEditor:new{
+                                        menuWidget = self.menuWidget,
+                                        filter = filter,
+                                        searchCallback = function (filter) self:executeSearch(filter) end,
+                                        refreshMainMenu = function () return self:refreshMainMenu() end
+                                    }
                                     UIManager:close(optionsDialog)
                                 end,
                             },
