@@ -1082,6 +1082,22 @@ function CustomFilterEditor:selectSortBy()
             value = "bookmarks_count",
         },
     }
+    if self.filter.type == "bookmarks" then
+        options = {
+            {
+                text = "Date Bookmarked",
+                value = "created_at",
+            },
+            {
+                text = "Date Updated",
+                value = "bookmarkable_date",
+            },
+            {
+                text = "Word Count",
+                value = "word_count",
+            }
+        }
+    end
     local setting = "sort_by"
     self:selectionWidget(title, options, setting)
 end

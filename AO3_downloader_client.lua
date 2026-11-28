@@ -1879,7 +1879,7 @@ function AO3WebParser:parseCollectionMeta(root)
     end
     collection_meta.summary = table.concat(description_parts, "\n")
 
-    collection_meta.iswip = root:select("p.type")[1]:getcontent():match("^%s*(.-)%s*$")
+    collection_meta.language = root:select("p.type")[1]:getcontent():match("^%s*(.-)%s*$")
 
     local tags = {}
     for _, a in ipairs(root:select("ul.tags li a.tag")) do
