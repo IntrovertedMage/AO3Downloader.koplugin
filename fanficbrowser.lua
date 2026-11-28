@@ -165,7 +165,7 @@ function FanficCardPage:init()
     }
 
     if self.searchResult.filter then
-        self.title_bar_left_icon = "../plugins/AO3Downloader.koplugin/filter-solid-full"
+        self.title_bar_left_icon = "../plugins/AO3Downloader.koplugin/icons/filter-solid-full"
         self.title_bar_left_icon_tap_callback = function ()
             CustomFilterMenu:showEditor(self.searchResult.filter, function(filter) self:update(filter) end)
         end
