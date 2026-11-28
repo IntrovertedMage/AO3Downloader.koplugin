@@ -22,7 +22,8 @@ local function createConfig()
         },
         filename_template = "%I",
         fanfic_folder_path = Paths.getHomeDirectory() .. "/Downloads",
-        show_current_chapter = true
+        show_current_chapter = true,
+        download_format = "epub"
     }
 
     function config:init()

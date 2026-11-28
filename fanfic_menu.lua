@@ -625,6 +625,19 @@ function FanficMenu:onOpenSettings()
         return true
     end
 
+    local function checkFormat(format)
+        local formats = {
+            html = true,
+            epub = true,
+            pdf = true,
+            mobi = true,
+            azw3 = true
+        }
+        if not formats[format:lower()] then
+            return false, "Invalid format"
+        end
+        return true
+    end
 
     function DownloadedFanfics.sortFanfics()
         local history = DownloadedFanfics.getAll()
@@ -645,6 +658,7 @@ function FanficMenu:onOpenSettings()
         { text = "Show adult work warning", setting = "show_adult_warning", type = "Bool" },
         { text = "Filename template", description = "%I = id, %T = title, %A = author",  setting = "filename_template",  type = "String", check = checkTemplateHasID},
         { text = "Fanfic folder",   setting = "fanfic_folder_path",  type = "Folder"},
+        { text = "Download format", description = "EPUB (Recommended), HTML or PDF", setting = "download_format", type = "String", check = checkFormat},
         { text = "Re-sort file paths", call_function = DownloadedFanfics.sortFanfics, type = "Function"},
         { text = "Chapter progress format", setting = "show_current_chapter", type = "Bool", on="First Unread", off="Total Remaining"},
     }

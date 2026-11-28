@@ -64,7 +64,7 @@ function AO3Manager:DownloadFanfic(id)
 
         local filename = self:generateFileName(request_result.work_metadata)
         -- Download the EPUB file
-        local download_request_result = AO3DownloaderClient:downloadEpub(url, Config:readSetting("fanfic_folder_path") .. "/" .. filename .. ".epub")
+        local download_request_result = AO3DownloaderClient:downloadEpub(url, Config:readSetting("fanfic_folder_path") .. "/" .. filename .. "." .. Config:readSetting("download_format","epub"))
         if not download_request_result.success then
             UIManager:show(InfoMessage:new{
                 text = _("Error: failed to download and write EPUB, " .. (download_request_result.error_message or ""))

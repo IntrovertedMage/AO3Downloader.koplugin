@@ -213,6 +213,11 @@ function FanficReader:show(options)
 
     MenuStack:closeAllMenus()
 
+    self.chapter_offset = 0
+    if options.fanfic.path:sub(-5) == ".html" then
+        self.chapter_offset = 2
+    end
+
     self.current_fanfic = options.fanfic
     self.chapter_opening_at = options.chapter_opening_at
 
@@ -383,7 +388,7 @@ function FanficReader:onReaderReady()
             if self.chapter_opening_at then
                 if self.chapter_opening_at > 0 then
                     local toc = ReaderUI.instance.document:getToc()
-                    UIManager:broadcastEvent(Event:new("GotoPage", toc[self.chapter_opening_at + 1].page))
+                    UIManager:broadcastEvent(Event:new("GotoPage", toc[self.chapter_opening_at + self.chapter_offset + 1].page))
                 else
                     UIManager:broadcastEvent(Event:new("GotoPage", -(self.chapter_opening_at)))
                 end
@@ -448,8 +453,8 @@ function FanficReader:onPageUpdate(pageno)
     if self.is_showing then
         if ReaderUI.instance then
             logger.dbg(self.current_fanfic)
+            local document_chapter_index = ReaderUI.instance.toc:getTocIndexByPage(pageno) - self.chapter_offset
             if #self.current_fanfic.chapter_data ~= 0 then
-                local document_chapter_index = ReaderUI.instance.toc:getTocIndexByPage(pageno)
                 if
                     document_chapter_index > 1
                     and (document_chapter_index - 1) <= #self.current_fanfic.chapter_data
@@ -458,7 +463,6 @@ function FanficReader:onPageUpdate(pageno)
                     FanficReader:onFinishChapter(document_chapter_index - 1)
                 end
             else
-                local document_chapter_index = ReaderUI.instance.toc:getTocIndexByPage(pageno)
                 if document_chapter_index == 2 and ReaderUI.instance.toc:isChapterEnd(pageno) then
                     FanficReader:onFinishSingleChapterWork()
                 end

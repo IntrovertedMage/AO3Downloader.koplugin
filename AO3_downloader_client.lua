@@ -2544,7 +2544,7 @@ function AO3WebParser:parseWorkPage(root)
     -- Extract EPUB link
     local epub_link = nil
     for _, e in ipairs(epubElement) do
-        if encodeHelper:parseToCodepoints(e:getcontent()):lower() == "epub" then
+        if encodeHelper:parseToCodepoints(e:getcontent()):lower() == (Config:readSetting("download_format","epub")):lower() then
             epub_link = getAO3URL() .. e.attributes.href
             break
         end
