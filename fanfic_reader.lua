@@ -9,10 +9,11 @@ local AO3DownloaderClient = require("AO3_downloader_client")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local ButtonDialog = require("ui/widget/buttondialog")
-local MultiInputDialog = require("ui/widget/multiinputdialog")
 local FanficBookmarkDialog = require("fanfic_bookmark_dialog")
 local logger = require("logger")
 local MenuStack = require("menu_stack")
+local util = require("util")
+local AO3Manager = require("AO3_manager")
 
 local FFIUtil = require("ffi/util")
 local T = FFIUtil.template
@@ -27,22 +28,29 @@ local FanficReader = {
 
 function FanficReader:show(options)
 
+    if not util.fileExists(options.fanfic.path) then
+        UIManager:show(InfoMessage:new({
+            text = "Error: File does not exist, update the fic or delete its entry",
+        }))
+        return
+    end
+
     MenuStack:closeAllMenus()
 
-    self.current_fanfic = options.current_fanfic
+    self.current_fanfic = options.fanfic
+    self.chapter_opening_at = options.chapter_opening_at
 
     if self.is_showing then
         -- if we're showing, just switch the document
-        ReaderUI.instance:switchDocument(options.fanfic_path)
+        ReaderUI.instance:switchDocument(self.current_fanfic.path)
     else
         -- took this from opds reader
         local Event = require("ui/event")
         UIManager:broadcastEvent(Event:new("SetupShowReader"))
 
-        ReaderUI:showReader(options.fanfic_path)
+        ReaderUI:showReader(self.current_fanfic.path)
     end
 
-    self.chapter_opening_at = options.chapter_opening_at
     self.is_showing = true
 end
 
@@ -116,30 +124,7 @@ function FanficReader:addToMainMenu(menu_items)
                     {
                         text = self.current_fanfic.markedForLater and "Mark as read" or "Mark for later",
                         callback = function()
-                            local NetworkMgr = require("ui/network/manager")
-
-                            if not NetworkMgr:isConnected() then
-                                NetworkMgr:runWhenConnected()
-                                return
-                            end
-
-                            local request_result = AO3DownloaderClient:markForLaterWork(self.current_fanfic.id,
-                                self.current_fanfic.markedForLater)
-
-                            self.current_fanfic.markedForLater = not self.current_fanfic.markedForLater
-                            DownloadedFanfics.update(self.current_fanfic, false)
-
-                            if request_result.success then
-                                UIManager:show(InfoMessage:new({
-                                    text = self.current_fanfic.markedForLater and "Fanfic Marked for Later" or
-                                        "Fanfic Marked as Read",
-                                }))
-                            else
-                                UIManager:show(InfoMessage:new({
-                                    text = "Error: " .. request_result.error,
-                                }))
-                            end
-
+                            AO3Manager:toggleWorkMarkedForLater(self.current_fanfic)
                             UIManager:close(dialog)
                         end,
                     }
@@ -148,33 +133,7 @@ function FanficReader:addToMainMenu(menu_items)
                         {
                             text = self.current_fanfic.subscriptionID and "Unsubscribe from work" or "Subscribe to work",
                             callback = function()
-                                local NetworkMgr = require("ui/network/manager")
-
-                                if not NetworkMgr:isConnected() then
-                                    NetworkMgr:runWhenConnected()
-                                    return
-                                end
-
-                                local request_result = AO3DownloaderClient:setWorkSubscription(self.current_fanfic.id,
-                                    self.current_fanfic.subscriptionID)
-                                if request_result.success then
-                                    if request_result.subscription_id then
-                                        self.current_fanfic.subscriptionID = request_result.subscription_id
-                                    else
-                                        self.current_fanfic.subscriptionID = false
-                                    end
-                                    DownloadedFanfics.update(self.current_fanfic, false)
-
-                                    UIManager:show(InfoMessage:new({
-                                        text = self.current_fanfic.subscriptionID and "Subscribed to Fanfic" or
-                                        "Unsubscribed from Fanfic",
-                                    }))
-                                else
-                                    UIManager:show(InfoMessage:new({
-                                        text = "Error: " .. request_result.error .. (self.current_fanfic.subscriptionID or ""),
-                                    }))
-                                end
-
+                                AO3Manager:toggleWorkSubscription(self.current_fanfic)
                                 UIManager:close(dialog)
                             end,
                         }
@@ -183,139 +142,8 @@ function FanficReader:addToMainMenu(menu_items)
                         {
                             text = self.current_fanfic.bookmarkID and "Edit Bookmark" or "Bookmark Work",
                             callback = function ()
-                                local NetworkMgr = require("ui/network/manager")
-                                if not NetworkMgr:isConnected() then
-                                    NetworkMgr:runWhenConnected()
-                                     return false
-                                end
-
-                                local request_result = AO3DownloaderClient:getUsersWorkBookmark(self.current_fanfic.id)
-                                if  request_result.success then
-                                    self.current_fanfic.bookmarkContent = request_result.bookmark_data
-
-                                    if request_result.bookmark_id then
-                                        self.current_fanfic.bookmarkID = request_result.bookmark_id
-                                    else
-                                        self.current_fanfic.bookmarkID = false
-                                    end
-                                    DownloadedFanfics.update(self.current_fanfic, false)
-
-                                else
-                                    local info_message = InfoMessage:new({
-                                        text = "Error: " .. request_result.error,
-                                    })
-                                    info_message[1].ignore = "height"
-                                    UIManager:show(info_message)
-                                end
-
-
-                                local fanficBookmark_dialog =  FanficBookmarkDialog:new({
-                                    current_fanfic = self.current_fanfic,
-                                    bookmark_notes_original = self.current_fanfic.bookmarkContent and self.current_fanfic.bookmarkContent.notes or nil,
-                                    bookmark_tags_original = self.current_fanfic.bookmarkContent and self.current_fanfic.bookmarkContent.tags or nil,
-                                    bookmark_collections_original = self.current_fanfic.bookmarkContent and self.current_fanfic.bookmarkContent.collections or nil,
-                                    bookmark_private = self.current_fanfic.bookmarkContent and self.current_fanfic.bookmarkContent.private or false,
-                                    bookmark_rec = self.current_fanfic.bookmarkContent and self.current_fanfic.bookmarkContent.rec or false,
-                                    save_dialog_callback = function(bookmark_data)
-                                        local NetworkMgr = require("ui/network/manager")
-                                        if not NetworkMgr:isConnected() then
-                                            NetworkMgr:runWhenConnected()
-                                            return false
-                                        end
-
-                                        local request_result = AO3DownloaderClient:updateBookmark(
-                                            self.current_fanfic.id,
-                                            self.current_fanfic.bookmarkID,
-                                            bookmark_data.notes,
-                                            bookmark_data.tags,
-                                            bookmark_data.collections,
-                                            bookmark_data.private,
-                                            bookmark_data.rec
-                                        )
-
-                                        if request_result.success then
-                                            local originalBMID = self.current_fanfic.bookmarkID
-
-                                            self.current_fanfic.bookmarkContent = bookmark_data
-
-                                            if request_result.bookmark_id then
-                                                self.current_fanfic.bookmarkID = request_result.bookmark_id
-                                            else
-                                                self.current_fanfic.bookmarkID = false
-                                            end
-                                            DownloadedFanfics.update(self.current_fanfic, false)
-
-                                            UIManager:show(InfoMessage:new({
-                                                text = originalBMID and "Updated Bookmark" or "Created Bookmark",
-                                            }))
-                                            return true
-                                        else
-                                            logger.dbg("Error saving bookmark: " .. request_result.error)
-                                            UIManager:show(InfoMessage:new({
-                                                text = "Error: " .. request_result.error,
-                                            }))
-                                            return false
-                                        end
-
-                                    end,
-                                    delete_dialog_callback = function()
-                                        local NetworkMgr = require("ui/network/manager")
-                                        if not NetworkMgr:isConnected() then
-                                            NetworkMgr:runWhenConnected()
-                                            return false
-                                        end
-
-                                        local request_result = AO3DownloaderClient:deleteBookmark(self.current_fanfic.bookmarkID)
-
-                                        if request_result.success then
-                                            self.current_fanfic.bookmarkID = false
-                                            self.current_fanfic.bookmarkContent = {}
-                                            DownloadedFanfics.update(self.current_fanfic, false)
-
-                                            UIManager:show(InfoMessage:new({
-                                                text = "Deleted Bookmark",
-                                            }))
-                                            return true
-                                        else
-                                            logger.dbg("Error deleting bookmark: " .. request_result.error)
-                                            UIManager:show(InfoMessage:new({
-                                                text = "Error: " .. request_result.error,
-                                            }))
-                                            return false
-                                        end
-
-                                    end,
-
-                                    search_collections_callback = function(collection_name)
-                                        local NetworkMgr = require("ui/network/manager")
-                                        if not NetworkMgr:isConnected() then
-                                            NetworkMgr:runWhenConnected()
-                                            return
-                                        end
-
-
-                                        local request_result = AO3DownloaderClient:searchForCollections(collection_name)
-
-                                        if request_result.success then
-                                            return request_result.collections
-                                        else
-                                            logger.dbg("Error searching collections: " .. request_result.error)
-                                            UIManager:show(InfoMessage:new({
-                                                text = "Error: " .. request_result.error,
-                                            }))
-                                            return nil
-                                        end
-                                    end
-
-                                })
-                                fanficBookmark_dialog.close_widget_callback = function()
-                                    UIManager:close(fanficBookmark_dialog)
-                                end
-                                UIManager:show(fanficBookmark_dialog)
-                                fanficBookmark_dialog:onShowKeyboard()
-
+                                FanficBookmarkDialog:show(self.current_fanfic)
                                 UIManager:close(dialog)
-
                             end
                         }
                     }
@@ -328,26 +156,8 @@ function FanficReader:addToMainMenu(menu_items)
         text = "Give kudos to work ♥",
         sorting_hint = "main",
         keep_menu_open = true,
-        callback = function()
-            local NetworkMgr = require("ui/network/manager")
-
-            if not NetworkMgr:isConnected() then
-                NetworkMgr:runWhenConnected()
-                return
-            end
-
-            local request_result = AO3DownloaderClient:kudosWork(self.current_fanfic.id)
-
-            if request_result.success then
-                UIManager:show(InfoMessage:new({
-                    text = "Thank you for leaving kudos!",
-                }))
-                return
-            end
-
-            UIManager:show(InfoMessage:new({
-                text = "Error: " .. request_result.error,
-            }))
+        callback = function ()
+            AO3Manager:giveKudosToWork(self.current_fanfic.id)
         end,
     }
 
@@ -379,6 +189,9 @@ function FanficReader:addToMainMenu(menu_items)
 end
 
 function FanficReader:initializeFromReaderUI(ui)
+
+    self.ui = ui
+
     if self.is_showing then
         ui.menu:registerToMainMenu(FanficReader)
     end
@@ -450,8 +263,8 @@ function FanficReader:onPageUpdate(pageno)
     if self.is_showing then
         if ReaderUI.instance then
             logger.dbg(self.current_fanfic)
+            local document_chapter_index = ReaderUI.instance.toc:getTocIndexByPage(pageno)
             if #self.current_fanfic.chapter_data ~= 0 then
-                local document_chapter_index = ReaderUI.instance.toc:getTocIndexByPage(pageno)
                 if
                     document_chapter_index > 1
                     and (document_chapter_index - 1) <= #self.current_fanfic.chapter_data
@@ -460,7 +273,6 @@ function FanficReader:onPageUpdate(pageno)
                     FanficReader:onFinishChapter(document_chapter_index - 1)
                 end
             else
-                local document_chapter_index = ReaderUI.instance.toc:getTocIndexByPage(pageno)
                 if document_chapter_index == 2 and ReaderUI.instance.toc:isChapterEnd(pageno) then
                     FanficReader:onFinishSingleChapterWork()
                 end

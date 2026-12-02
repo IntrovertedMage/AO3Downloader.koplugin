@@ -453,6 +453,8 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
     local page = page_no or 1 -- Default to the first page if no page is specified
     logger.dbg("AO3Downloader.koplugin: Executing work search by parameters. Page no: " .. tostring(page_no))
 
+    local searchURL = getAO3URL()
+
     local parameters = {}
     if filter.type == "works" then
         parameters = {
@@ -523,6 +525,7 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
     else
         return false, {error = "Invalid filter search type"}
     end
+
     if filter.main_tag then
         parameters["tag_id"] = filter.main_tag or nil
     elseif filter.user_id then
@@ -530,6 +533,8 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
         if filter.pseud_id then
             parameters["user_pseud"] = filter.pseud_id
         end
+    elseif filter.collection_id then
+        searchURL = searchURL .. "/collections/" .. filter.collection_id
     end
 
     -- Build the query string from the parameters
@@ -550,7 +555,7 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
     local queryString = table.concat(query, "&")
 
     -- Construct the full URL
-    local url = string.format("%s/%s?commit=Sort+and+Filter&%s", getAO3URL(), filter.type, queryString)
+    local url = string.format("%s/%s?commit=Sort+and+Filter&%s", searchURL, filter.type, queryString)
 
     local response_body = {}
 
@@ -564,7 +569,7 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
 
     if not response_result.success then
         return false, {
-            error = T("%1/works?commit=Sort+and+Filter&%2", getAO3URL(), queryString)
+            error = T("%1/works?commit=Sort+and+Filter&%2", searchURL, queryString)
         }
     end
 
@@ -582,6 +587,27 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
     searchResult.filter = filter
     searchResult.parameters = parameters
     searchResult.count_suffix = "Results"
+
+    -- Grab collection metadata if searching a collection
+    if filter.collection_id and filter.type == "works" and page_no == 1 then
+        local meta_response_body = {}
+        local meta_request = {
+            url = T("%1/collections/%2/profile", getAO3URL(), filter.collection_id),
+            method = "GET",
+            sink = ltn12.sink.table(meta_response_body),
+        }
+        local meta_request_result = HTTPQueryHandler:performHTTPRequest(meta_request)
+        if not meta_request_result.success then
+            return false, {
+                error = T("Failed to fetch collection metadata. Status: %1", meta_request_result.status or "unknown error"),
+            }
+        end
+        local meta_root = htmlparser.parse(table.concat(meta_response_body))
+        searchResult.cover_page = AO3WebParser:parseCollectionMeta(meta_root)
+
+        searchResult.title = "AO3 Collection"
+        searchResult.count_suffix = "Works"
+    end
 
     return true, searchResult
 end
@@ -664,55 +690,6 @@ function AO3DownloaderClient:getWorksFromSeries(series_id, page_no)
     local searchResult = AO3WebParser:parseSeries(root, page_no==1)
 
     searchResult.title = "AO3 Series"
-    searchResult.count_suffix = "Works"
-
-    return true, searchResult
-end
-
-function AO3DownloaderClient:getWorksFromCollection(collection_id, page_no)
-    logger.dbg("AO3Downloader.koplugin: Fetching works from collection ID: " .. tostring(collection_id) .. ", page no: " .. tostring(page_no))
-    page_no = page_no or 1
-    local url = T("%1/collections/%2/works?page=%3", getAO3URL(), collection_id, page_no)
-
-    local response_body = {}
-    local request = {
-        url = url,
-        method = "GET",
-        sink = ltn12.sink.table(response_body),
-    }
-
-    local request_result = HTTPQueryHandler:performHTTPRequest(request)
-
-    if not request_result.success then
-        return false, {
-            error = T("Failed to fetch collection works. Status: %1", request_result.status or "unknown error"),
-        }
-    end
-
-    local html_body = table.concat(response_body)
-
-    local root = htmlparser.parse(html_body)
-
-    local searchResult = AO3WebParser:parseWorkSearchResults(root)
-
-    if page_no == 1 then
-        local meta_response_body = {}
-        local meta_request = {
-            url = T("%1/collections/%2/profile", getAO3URL(), collection_id),
-            method = "GET",
-            sink = ltn12.sink.table(meta_response_body),
-        }
-        local meta_request_result = HTTPQueryHandler:performHTTPRequest(meta_request)
-        if not meta_request_result.success then
-            return false, {
-                error = T("Failed to fetch collection metadata. Status: %1", meta_request_result.status or "unknown error"),
-            }
-        end
-        local meta_root = htmlparser.parse(table.concat(meta_response_body))
-        searchResult.cover_page = AO3WebParser:parseCollectionMeta(meta_root)
-    end
-
-    searchResult.title = "AO3 Collection"
     searchResult.count_suffix = "Works"
 
     return true, searchResult
@@ -1876,22 +1853,27 @@ function AO3WebParser:parseCollectionMeta(root)
 
     local titleElement = root:select("h3.heading span.title")[1]
     collection_meta.title = titleElement:getcontent():match("^%s*(.-)%s*$")
-    -- collection_meta.id = root:select_one("h3.heading span.name"):getContent():match("%((.-)%)")
-    collection_meta.published = root:select("dl.meta dd")[1]:getcontent():match("^%s*(.-)%s*$")
+
+    local meta_group = root:select(".meta.group")[1]
+
+    collection_meta.published = meta_group:getcontent():match("%d%d%d%d%-%d%d%-%d%d")
 
     local author_table = {}
-    for _, li in ipairs(root:select("dd.maintainers li")) do
-        table.insert(author_table, li:select("a")[1]:getcontent():match("^%s*(.-)%s*$"))
+    for _, a in ipairs(meta_group:select("li > a")) do
+        table.insert(author_table, a:getcontent():match("^%s*(.-)%s*$"))
     end
     collection_meta.author = #author_table > 0 and table.concat(author_table, ", ") or ""
 
     local description_parts = {}
-    for _, p in ipairs(root:select("blockquote.userstuff p")) do
+
+    local desc_select = root:select(".primary > blockquote.userstuff > p")
+
+    for _, p in ipairs(desc_select) do
         table.insert(description_parts, p:getcontent():match("^%s*(.-)%s*$"))
     end
     collection_meta.summary = table.concat(description_parts, "\n")
 
-    collection_meta.iswip = root:select("p.type")[1]:getcontent():match("^%s*(.-)%s*$")
+    collection_meta.language = root:select("p.type")[1]:getcontent():match("^%s*(.-)%s*$")
 
     local tags = {}
     for _, a in ipairs(root:select("ul.tags li a.tag")) do
@@ -1899,14 +1881,9 @@ function AO3WebParser:parseCollectionMeta(root)
     end
     collection_meta.tags = #tags > 0 and table.concat(tags, ", ") or nil
 
-    -- collection_meta.subcollections = root:select_one("a[href$='/collections']"):getContent():match("%((%d+)%)")
-    -- collection_meta.works = root:select_one("a[href$='/works']"):getContent():match("%((%d+)%)")
-    collection_meta.bookmarks = root:select("a[href$='/bookmarks']")[1]:getcontent():match("%((%d+)%)")
-    -- collection_meta.fandoms = root:select_one("a[href$='/fandoms']"):getContent():match("%((%d+)%)")
+    collection_meta.bookmarks = root:select("a[href^='/collections/'][href$='/bookmarks']")[1]:getcontent()
     
     collection_meta.is_restricted = false
-
-    -- series_meta.wordcount = wordsElement and encodeHelper:parseToCodepoints(wordsElement:getcontent()) or "0"
 
     collection_meta.id = nil
     collection_meta.relationships = {}
@@ -1928,7 +1905,7 @@ function AO3WebParser:parseUserBookmarks(root)
         local resultsText = resultsCountElement:getcontent()
         local totalWorks = resultsText:match("of%s*([%d,]+)%s*Bookmarks")
         if not totalWorks then
-            totalWorks = resultsText:match("^%s*([%d,]+)%s*Bookmarks")
+            totalWorks = resultsText:match("^%s*([%d,]+)%s*Bookmark")
         end
         if totalWorks then
             searchResult.count = tonumber(totalWorks:gsub(",", ""),10)
@@ -2300,7 +2277,6 @@ function AO3WebParser:parseWorkElement(element)
         end
 
         local gifted_to = #giftElements > 0 and table.concat(giftedTo_table, ", ") or nil
-        local tags = #tags > 0 and table.concat(tags, ", ") or "N/A"
 
         -- Remove HTML formatting, replace <br> with new lines, and preserve paragraph formatting
         local summary = summaryElement
@@ -2578,7 +2554,7 @@ function AO3WebParser:parseWorkPage(root)
         gifted_to = gifted_to,
         chapterData = chapterData,
         summary = summary,
-        tags = #tags > 0 and table.concat(tags, ", ") or "No tags available",
+        tags = tags,
         relationships = relationships or {},
         characters = characters or {},
         warnings = warnings or {},
