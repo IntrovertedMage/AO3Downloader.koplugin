@@ -1,24 +1,25 @@
 local ButtonDialog = require("ui/widget/buttondialog")
-local KeyValuePage = require("ui/widget/keyvaluepage")
+local KVWindow = require("kv_window")
 local UIManager = require("ui/uimanager")
 local DownloadedFanfics = require("downloaded_fanfics")
-local InfoMessage = require("ui/widget/infomessage")
-local FanficReader = require("fanfic_reader")
 local Config = require("fanfic_config")
-local MenuStack = require("menu_stack")
 local _ = require("gettext")
+local FanficActions = require("fanfic_actions")
+local AO3WebParser = require("ao3_parser")
 local util = require("util")
 local FFIUtil = require("ffi/util")
-local AO3Manager = require("AO3_manager")
 local T = FFIUtil.template
 
-local FanficBrowser = {
-    ui = nil,
-    browse_window = nil,
+local ITEMS_PER_FIC = 14 -- rows per work, so each page shows one work
 
-    showAuthorInfoCallback = nil,
+local FanficBrowser = {
+    -- per window, set on the instance show() makes: browse_window, title, pager (KVWindow.pager)
 }
 
+function FanficBrowser:showAuthor(name)
+    local username, pseud = AO3WebParser.parseAuthorName(util.trim(name))
+    FanficActions.showUser(username, pseud)
+end
 
 function FanficBrowser:generateTable(kv_pairs, ficResults)
     -- Helper function to check if a fanfic is already downloaded
@@ -26,41 +27,16 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
         return DownloadedFanfics.checkIfStored(fanficId)
     end
 
-    -- Helper function to normalize a field to always be a table
-    local function normalizeField(field)
-        if type(field) == "string" then
-            -- Split the string by commas and trim whitespace
-            local result = {}
-            for item in string.gmatch(field, "([^,]+)") do
-                table.insert(result, util.trim(item))
-            end
-            return result
-        elseif type(field) == "table" then
-            return field -- Already a table
-        else
-            return {} -- Default to an empty table
-        end
-    end
-
     -- Populate the initial list of fanfics
-    for __, v in pairs(ficResults) do
-        if __ == "total" then
-            goto continue
-        end
-
+    for __, v in ipairs(ficResults) do
         if v.is_deleted then
             table.insert(kv_pairs, { "DELETED WORK", "", separator = true })
-            for i = 1, 12 do
+            for i = 1, ITEMS_PER_FIC - 2 do
                 table.insert(kv_pairs, { "", "" })
             end
             table.insert(kv_pairs, { "", "", separator = true })
             goto continue
         end
-        -- Normalize relationships, characters, and tags
-        v.relationships = normalizeField(v.relationships)
-        v.characters = normalizeField(v.characters)
-        v.tags = normalizeField(v.tags)
-
         -- Check if the fanfic is already downloaded
         local downloadedFanfic = isDownloaded(v.id)
         local title = v.title
@@ -92,25 +68,15 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
                                 {
                                     text = _("Update"),
                                     callback = function()
+                                        FanficActions.updateWork(downloadedFanfic)
                                         UIManager:close(dialog)
-                                        UIManager:scheduleIn(1, function()
-                                            AO3Manager:UpdateFanfic(downloadedFanfic)
-                                        end)
-                                        UIManager:show(InfoMessage:new{
-                                            text = _("Downloading work may take some time…"),
-                                            timeout = 1,
-                                        })
                                     end,
                                 },
                                 {
                                     text = _("Open"),
                                     callback = function()
                                         UIManager:close(dialog)
-                                        FanficReader:show({
-                                            fanfic_path = downloadedFanfic.path,
-                                            current_fanfic = downloadedFanfic,
-                                            chapter_opening_at = nil,
-                                        })
+                                        FanficActions.openReader(downloadedFanfic.path, downloadedFanfic)
                                     end,
                                 },
                                 {
@@ -151,7 +117,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
                         text = util.trim(author),
                         callback = function()
                                 UIManager:close(dialog)
-                                self.showAuthorInfoCallback(util.trim(author))
+                                self:showAuthor(author)
                         end,
                     }})
                 end
@@ -163,7 +129,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
                         text = util.trim(giftee) .. " (Giftee)",
                         callback = function()
                                 UIManager:close(dialog)
-                                self.showAuthorInfoCallback(util.trim(giftee))
+                                self:showAuthor(giftee)
                         end,
                     }})
                 end
@@ -183,7 +149,8 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
 
             dialog = ButtonDialog:new({
 
-                title = T("Work %1: %2", string.find(v.author, ",") and "authors" or "author", v.author),
+                -- anonymous gift works have giftee buttons but no author
+                title = v.author and T("Work %1: %2", v.author:find(",") and "authors" or "author", v.author) or v.title,
                 buttons = buttons,
             })
             UIManager:show(dialog)
@@ -194,7 +161,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
             kv_pairs,
             { "     " .. "Fandom:", #v.fandoms > 0 and table.concat(v.fandoms, ", ") or "No fandoms available" }
         )
-        table.insert(kv_pairs, { "     " .. "Date:", v.updated })
+        table.insert(kv_pairs, { "     " .. "Date:", v.date })
         table.insert(
             kv_pairs,
             { "     " .. "Warnings:", #v.warnings > 0 and table.concat(v.warnings, ", ") or "No warnings available" }
@@ -216,7 +183,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
         )
         table.insert(kv_pairs, { "     " .. "Summary:", v.summary })
         table.insert(kv_pairs, { "     " .. "Language:", v.language })
-        table.insert(kv_pairs, { "     " .. "Words:", v.wordcount })
+        table.insert(kv_pairs, { "     " .. "Words:", v.words })
         table.insert(kv_pairs, { "     " .. v.iswip .. ", Chapters:", v.chapters })
 
         -- Combine comments, kudos, bookmarks, and hits into one line
@@ -231,6 +198,8 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
         ::continue::
     end
 
+    -- shortcut: KeyValuePage has no public per-page size, so refresh() fakes one work per page with a fixed row count
+    assert(#kv_pairs == ITEMS_PER_FIC * #ficResults, "each work must render ITEMS_PER_FIC rows")
     return kv_pairs
 end
 
@@ -253,14 +222,9 @@ function FanficBrowser:showDownloadDialog(fanfic)
                 {
                     text = "Yes",
                     callback = function()
-                        UIManager:scheduleIn(1, function()
-                            AO3Manager:DownloadFanfic(fanfic.id)
-                            self.browse_window:reload()
+                        FanficActions.downloadWork(fanfic.id, function()
+                            self:refresh()
                         end)
-                        UIManager:show(InfoMessage:new({
-                            text = _("Downloading work may take some time…"),
-                            timeout = 1,
-                        }))
                         UIManager:close(confirmDialog)
                     end,
                 },
@@ -295,129 +259,25 @@ function FanficBrowser:showAdultWarningDialog(fanfic)
     UIManager:show(warningDialog)
 end
 
-function FanficBrowser:show(searchResult)
-
-    self.showAuthorInfoCallback = function(author)
-        -- Parse pseud from "pseud (username)" format if present
-        local username = author
-        local pseud = author
-        if string.find(author, "%(") and string.find(author, "%)") then
-            username = string.match(author, "%((.-)%)")
-            pseud = string.match(author, "^(.-)%s*%(")
-        end
-        
-        UIManager:scheduleIn(1, function()
-            AO3Manager:showUserInfo(username, pseud)
-        end)
-        UIManager:show(InfoMessage:new{
-            text = _("Opening Author: " .. author),
-            timeout = 1,
-        })
-    end
-
-    local ficResults = searchResult.works
-
-    local kv_pairs = self:generateTable({}, ficResults)
-    local total_fic_count = searchResult.count
-
-    self.fanfics_loaded = ficResults
-
-    local BrowseWindow = KeyValuePage:extend({
-    })
-    -- Override _populateItems to check if it's the last page and load more results
-    local originalPopulateItems = KeyValuePage._populateItems
-    BrowseWindow._populateItems = function(selfself)
-        if selfself.show_page == selfself.pages then
-            -- Fetch more results if on the last page
-            local newFics = searchResult.fetchNextPage()
-            if newFics and #newFics > 0 then
-                selfself:addNewFanfics(newFics)
-            end
-        end
-
-        -- Call the original _populateItems function
-        KeyValuePage._populateItems(selfself)
-    end
-
-    BrowseWindow.addNewFanfics = function(selfself, newFics)
-        selfself.kv_pairs = self:generateTable(selfself.kv_pairs, newFics)
-
-        newFics.total = nil
-        -- Add new works to loaded fanfics table
-        for k, v in pairs(newFics) do
-            table.insert(self.fanfics_loaded, v)
-        end
-
-        -- Update the total number of pages
-        selfself.pages = math.ceil(#selfself.kv_pairs / selfself.items_per_page)
-        self.browse_window = BrowseWindow:new({
-            title = selfself.title,
-            title_bar_fm_style = true,
-            is_popout = false,
-            is_borderless = true,
-            kv_pairs = selfself.kv_pairs,
-            show_page = selfself.show_page,
-            value_overflow_align = "center",
-        })
-        self.browse_window:setMaximumPageValueCount(self.items_per_fic)
-        UIManager:show(self.browse_window)
-        UIManager:close(selfself)
-    end
-
-    BrowseWindow.reload = function(selfself)
-        selfself.kv_pairs = self:generateTable({}, self.fanfics_loaded)
-
-        -- Update the total number of pages
-        selfself.pages = math.ceil(#selfself.kv_pairs / selfself.items_per_page)
-        if (self.browse_window) then
-            MenuStack.menu_stack[self.browse_window] = nil
-        end
-        self.browse_window = BrowseWindow:new({
-            title = selfself.title,
-            title_bar_fm_style = true,
-            is_popout = false,
-            is_borderless = true,
-            kv_pairs = selfself.kv_pairs,
-            show_page = selfself.show_page,
-            value_overflow_align = "center",
-        })
-        MenuStack.menu_stack[self.browse_window] = true
-        self.browse_window:setMaximumPageValueCount(self.items_per_fic)
-        UIManager:show(self.browse_window)
-        UIManager:close(selfself)
-    end
-
-
-    BrowseWindow.setMaximumPageValueCount = function(selfself, amount)
-        if selfself.items_per_page > amount then
-            selfself.items_per_page = amount
-            selfself.pages = math.ceil(#selfself.kv_pairs / selfself.items_per_page)
-        end
-        selfself:_populateItems()
-    end
-
-    BrowseWindow.onClose = function(selfself)
-        MenuStack.menu_stack[selfself] = nil
-        return KeyValuePage.onClose(selfself)
-    end
-
-    self.items_per_fic = 14
-    -- Create the KeyValuePage
-    self.browse_window = BrowseWindow:new({
-        title = T("(%1) Tap fanfic title to download", total_fic_count or "ERROR"),
-        title_bar_fm_style = true,
-        is_popout = false,
-        is_borderless = true,
+-- The "Load more works…" row sits on the page after the last work, so the first new work lands on that same page.
+function FanficBrowser:refresh()
+    local kv_pairs = self:generateTable({}, self.pager.items)
+    table.insert(kv_pairs, self.pager:moreRow(_("works"), function()
+        self:refresh()
+    end))
+    self.browse_window = KVWindow.replace(self.browse_window, {
+        title = self.title,
         kv_pairs = kv_pairs,
         value_overflow_align = "center",
-        show_page = 1,
-    })
+        max_items_per_page = ITEMS_PER_FIC,
+    }, true)
+end
 
-    MenuStack.menu_stack[self.browse_window] = true
-
-    self.browse_window:setMaximumPageValueCount(self.items_per_fic)
-
-    UIManager:show(self.browse_window)
+function FanficBrowser:show(pager, total)
+    setmetatable({
+        title = T("(%1) Tap fanfic title to download", total or "?"),
+        pager = pager,
+    }, { __index = FanficBrowser }):refresh()
 end
 
 return FanficBrowser
