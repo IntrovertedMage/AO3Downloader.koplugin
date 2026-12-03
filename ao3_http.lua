@@ -12,17 +12,12 @@ local HTTPQueryHandler = {}
 -- { [domain] = { [name] = cookie } }; loaded once from the plugin config, saved back on change
 local cookies = Config:readSetting("cookies") or {}
 
-local function parseSetCookie(set_cookie_value)
-    local function isParameter(targetString)
-        local parameter_names = { "Domain", "Expires", "HttpOnly", "Max-Age", "Partitioned", "Path", "SameSite", "Secure" }
-        for _, value in ipairs(parameter_names) do
-            if string.lower(targetString) == string.lower(value) then
-                return true
-            end
-        end
-        return false
-    end
+local COOKIE_ATTRIBUTES = {
+    domain = true, expires = true, httponly = true, ["max-age"] = true,
+    partitioned = true, path = true, samesite = true, secure = true,
+}
 
+local function parseSetCookie(set_cookie_value)
     local cookies_values = {}
     local parts = {}
     local in_expires = false
@@ -52,7 +47,7 @@ local function parseSetCookie(set_cookie_value)
     for _, part in ipairs(parts) do
         part = part:match("^%s*(.-)%s*$")
         local name, value = part:match("([^=]+)=?(.*)")
-        if not isParameter(name) and value ~= "" and value ~= nil then
+        if name and not COOKIE_ATTRIBUTES[name:lower()] and value ~= "" and value ~= nil then
             if current_cookie then
                 table.insert(cookies_values, current_cookie)
             end

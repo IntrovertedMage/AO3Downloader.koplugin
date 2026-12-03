@@ -285,7 +285,7 @@ function AO3DownloaderClient:getWorksFromUserPage(username, pseud, category, fan
     if category == "gifts" then
         url = T("%1/users/%2/gifts", Config:getAO3Domain(), username)
     else
-        url = T("%1/users/%2/pseuds/%3/%4", Config:getAO3Domain(), username, pseud, category)
+        url = T("%1/users/%2/pseuds/%3/%4", Config:getAO3Domain(), username, HTTPQueryHandler.encode(pseud), category)
     end
     url = HTTPQueryHandler.withQuery(url, { fandom_id = fandom_id, page = page_no or 1 })
 
@@ -309,7 +309,7 @@ end
 
 function AO3DownloaderClient:getUserSeries(username, pseud, page_no)
     logger.dbg("AO3Downloader.koplugin: Fetching series for user: " .. tostring(username) .. ", page no: " .. tostring(page_no))
-    return parsePage(T("%1/users/%2/pseuds/%3/series?page=%4", Config:getAO3Domain(), username, pseud, page_no or 1),
+    return parsePage(T("%1/users/%2/pseuds/%3/series?page=%4", Config:getAO3Domain(), username, HTTPQueryHandler.encode(pseud), page_no or 1),
         "Failed to fetch user series.", AO3WebParser.parseUserSeriesPage)
 end
 
@@ -320,7 +320,7 @@ function AO3DownloaderClient:getUserCollections(username, page_no)
 end
 
 function AO3DownloaderClient:getUserData(username, pseud)
-    local user_data, err = parsePage(T("%1/users/%2/pseuds/%3", Config:getAO3Domain(), username, pseud),
+    local user_data, err = parsePage(T("%1/users/%2/pseuds/%3", Config:getAO3Domain(), username, HTTPQueryHandler.encode(pseud)),
         "Failed to fetch user data.", AO3WebParser.parseUserPage, { not_found = T("User '%1' not found.", username) })
     if user_data then
         user_data.username = username

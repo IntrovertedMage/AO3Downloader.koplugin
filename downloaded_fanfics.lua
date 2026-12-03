@@ -63,7 +63,7 @@ end
 local METADATA_FIELDS = {
     "title", "author", "chapters", "summary", "fandoms", "tags", "relationships",
     "characters", "warnings", "hits", "kudos", "bookmarks", "comments", "rating",
-    "category", "iswip", "updated", "published", "wordcount",
+    "category", "iswip", "updated", "published", "wordcount", "language", "series",
 }
 
 -- Account-state fields: always taken from the fresh page, never merged with stored values.
@@ -104,14 +104,25 @@ function DownloadedFanfics.save()
         return
     end
 
-    local file, err = io.open(history_file_path, "w")
+    -- write beside the history and rename over it, so a crash mid-write never truncates it
+    local tmp_path = history_file_path .. ".tmp"
+    local file, err = io.open(tmp_path, "w")
     if not file then
         logger.err("Failed to save fanfic history:", err)
         return
     end
 
-    file:write(content)
-    file:close()
+    local written, write_err = file:write(content)
+    local closed, close_err = file:close()
+    local renamed, rename_err
+    if written and closed then
+        renamed, rename_err = os.rename(tmp_path, history_file_path)
+    end
+    if not renamed then
+        os.remove(tmp_path)
+        logger.err("Failed to save fanfic history:", write_err or close_err or rename_err)
+        return
+    end
     logger.dbg("Fanfic history saved successfully.")
 end
 
@@ -179,7 +190,7 @@ end
 -- Nil metadata fields keep the stored value; read progress carries over.
 function DownloadedFanfics.storeDownload(fanfic, metadata)
     -- a whole-work read flag is stale once per-chapter data exists
-    if fanfic.chapter_data and #fanfic.chapter_data == 0 then
+    if #metadata.chapterData > 0 then
         fanfic.read = nil
     end
     for _, field in ipairs(METADATA_FIELDS) do

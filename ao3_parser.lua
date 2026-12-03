@@ -1,5 +1,6 @@
 local T = require("ffi/util").template
 local util = require("util")
+local encode = require("ao3_http").encode
 
 local AO3WebParser = {}
 
@@ -87,6 +88,21 @@ end
 
 local function attribute(el, name)
     return el and el.attributes and el.attributes[name]
+end
+
+-- Series entries ({ part, title, id }) from items, each holding a series link; partOf(item) gives its part number.
+local function parseSeries(items, partOf)
+    local series = {}
+    for _, item in ipairs(items) do
+        local link = item:select("a")[1]
+        local href = attribute(link, "href")
+        local id = href and href:match("/series/(%d+)")
+        local part = partOf(item)
+        if id and part then
+            table.insert(series, { part = part, title = unescape(link:getcontent()), id = id })
+        end
+    end
+    return series
 end
 
 local function addWorks(list, elements)
@@ -222,8 +238,11 @@ function AO3WebParser.parseWorkElement(element)
         characters = linkTexts(element:select(".tags > .characters"), "a"),
         warnings = linkTexts(element:select(".tags > .warnings"), "strong > a"),
         fandoms = linkTexts({ element:select(".fandoms")[1] }, "a"),
+        series = parseSeries(element:select("ul.series > li"), function(item)
+            return textOf(item:select("strong")[1])
+        end),
         date = textOf(element:select(".datetime")[1], "N/A"),
-        language = textOf(element:select("dd.language")[1], "N/A"),
+        language = trim(textOf(element:select("dd.language")[1], "N/A")),
         words = textOf(element:select("dd.words")[1], "N/A"),
         chapters = textOf(element:select("dd.chapters")[1], "N/A"),
         hits = textOf(element:select("dd.hits")[1], "0"),
@@ -309,11 +328,14 @@ function AO3WebParser.parseWorkPage(root)
         characters = linkTexts({ root:select(".character > ul")[1] }, "li > a"),
         warnings = linkTexts({ root:select(".warning > ul")[1] }, "li > a"),
         fandoms = linkTexts({ root:select(".fandom > ul")[1] }, "li > a"),
+        series = parseSeries(root:select("dd.series span.position"), function(item)
+            return stripTags(item:getcontent()):match("Part%s+(%d+)")
+        end),
         published = textOf(root:select("dd.published")[1], "Unknown date"),
         updated = textOf(root:select("dd.status")[1], "Unknown date"),
         wordcount = wordCountElement and wordCountElement:getcontent():gsub(",", "") or "unknown",
         chapters = textOf(root:select("dd.chapters")[1], "Unknown chapters"),
-        language = textOf(root:select("dd.language")[1], "Unknown language"),
+        language = trim(textOf(root:select("dd.language")[1], "Unknown language")),
         epub_href = epub_href, -- site-relative; the client makes it absolute
         hits = textOf(root:select("dd.hits")[1], "0"),
         kudos = textOf(root:select("dd.kudos")[1], "0"),
@@ -349,9 +371,10 @@ function AO3WebParser.parseUserPage(root)
     end
 
     local heading = root:select("div.primary > h2.heading")[1]
-    local author_full = heading and unescape(heading:getcontent()):gsub("%s+", "") or "Unknown User"
+    local author_full = heading and trim(unescape(heading:getcontent())) or "Unknown User"
 
     local username, pseud = AO3WebParser.parseAuthorName(author_full)
+    local pseud_path = encode(pseud) -- hrefs carry the pseud percent-encoded
 
     -- the logged-in header can repeat these links without a count, so countLink skips to one that has it
     return {
@@ -359,9 +382,9 @@ function AO3WebParser.parseUserPage(root)
         pseud = pseud,
         fandoms = fandom_list,
         total_pseuds = countLink(root, T("a[href$='%1/pseuds']", username), "All Pseuds") or 1,
-        total_works = countLink(root, T("[href$='%1/works']", pseud), "Works") or 0,
-        total_series = countLink(root, T("[href$='%1/series']", pseud), "Series") or 0,
-        total_bookmarks = countLink(root, T("[href$='%1/bookmarks']", pseud), "Bookmarks") or 0,
+        total_works = countLink(root, T("[href$='%1/works']", pseud_path), "Works") or 0,
+        total_series = countLink(root, T("[href$='%1/series']", pseud_path), "Series") or 0,
+        total_bookmarks = countLink(root, T("[href$='%1/bookmarks']", pseud_path), "Bookmarks") or 0,
         total_collections = countLink(root, T("[href$='%1/collections']", username), "Collections") or 0,
         total_gifts = countLink(root, T("[href$='%1/gifts']", username), "Gifts") or 0,
     }
@@ -400,7 +423,7 @@ function AO3WebParser.parseUserSearchResults(root)
             pseud = username
         else
             username = unescape(names[2]:getcontent())
-            pseud = names[1]:getcontent()
+            pseud = unescape(names[1]:getcontent())
         end
 
         local worksElement = element:select("h5.heading > a[href$='/works']")[1]
