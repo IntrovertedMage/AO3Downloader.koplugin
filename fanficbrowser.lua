@@ -5,22 +5,21 @@ local DownloadedFanfics = require("downloaded_fanfics")
 local InfoMessage = require("ui/widget/infomessage")
 local FanficReader = require("fanfic_reader")
 local Config = require("fanfic_config")
-local MenuStack = require("menu_stack")
 local _ = require("gettext")
 local util = require("util")
 local FFIUtil = require("ffi/util")
-local AO3Manager = require("AO3_manager")
 local T = FFIUtil.template
 
 local FanficBrowser = {
     ui = nil,
     browse_window = nil,
-
+    updateFanficCallback = nil,
+    downloadFanficCallback = nil,
     showAuthorInfoCallback = nil,
 }
 
 
-function FanficBrowser:generateTable(kv_pairs, ficResults)
+function FanficBrowser:generateTable(kv_pairs, ficResults, updateFanficCallback, downloadFanficCallback)
     -- Helper function to check if a fanfic is already downloaded
     local function isDownloaded(fanficId)
         return DownloadedFanfics.checkIfStored(fanficId)
@@ -92,25 +91,21 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
                                 {
                                     text = _("Update"),
                                     callback = function()
-                                        UIManager:close(dialog)
                                         UIManager:scheduleIn(1, function()
-                                            AO3Manager:UpdateFanfic(downloadedFanfic)
+                                            updateFanficCallback(downloadedFanfic)
                                         end)
-                                        UIManager:show(InfoMessage:new{
+                                        UIManager:close(dialog)
+                                        UIManager:show(InfoMessage:new({
                                             text = _("Downloading work may take some time…"),
                                             timeout = 1,
-                                        })
+                                        }))
                                     end,
                                 },
                                 {
                                     text = _("Open"),
                                     callback = function()
                                         UIManager:close(dialog)
-                                        FanficReader:show({
-                                            fanfic_path = downloadedFanfic.path,
-                                            current_fanfic = downloadedFanfic,
-                                            chapter_opening_at = nil,
-                                        })
+                                        self.Fanfic:onOpenFanficReader(downloadedFanfic.path, downloadedFanfic)
                                     end,
                                 },
                                 {
@@ -194,7 +189,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
             kv_pairs,
             { "     " .. "Fandom:", #v.fandoms > 0 and table.concat(v.fandoms, ", ") or "No fandoms available" }
         )
-        table.insert(kv_pairs, { "     " .. "Date:", v.updated })
+        table.insert(kv_pairs, { "     " .. "Date:", v.date })
         table.insert(
             kv_pairs,
             { "     " .. "Warnings:", #v.warnings > 0 and table.concat(v.warnings, ", ") or "No warnings available" }
@@ -216,7 +211,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
         )
         table.insert(kv_pairs, { "     " .. "Summary:", v.summary })
         table.insert(kv_pairs, { "     " .. "Language:", v.language })
-        table.insert(kv_pairs, { "     " .. "Words:", v.wordcount })
+        table.insert(kv_pairs, { "     " .. "Words:", v.words })
         table.insert(kv_pairs, { "     " .. v.iswip .. ", Chapters:", v.chapters })
 
         -- Combine comments, kudos, bookmarks, and hits into one line
@@ -254,7 +249,7 @@ function FanficBrowser:showDownloadDialog(fanfic)
                     text = "Yes",
                     callback = function()
                         UIManager:scheduleIn(1, function()
-                            AO3Manager:DownloadFanfic(fanfic.id)
+                            self.downloadFanficCallback(fanfic.id)
                             self.browse_window:reload()
                         end)
                         UIManager:show(InfoMessage:new({
@@ -295,31 +290,16 @@ function FanficBrowser:showAdultWarningDialog(fanfic)
     UIManager:show(warningDialog)
 end
 
-function FanficBrowser:show(searchResult)
+function FanficBrowser:show(ui, ficResults, fetchNextPage, updateFanficCallback, downloadFanficCallback, showAuthorInfoCallback, Fanfic)
+    self.ui = ui
+    self.updateFanficCallback = updateFanficCallback
+    self.downloadFanficCallback = downloadFanficCallback
+    self.showAuthorInfoCallback = showAuthorInfoCallback
+    self.Fanfic = Fanfic
 
-    self.showAuthorInfoCallback = function(author)
-        -- Parse pseud from "pseud (username)" format if present
-        local username = author
-        local pseud = author
-        if string.find(author, "%(") and string.find(author, "%)") then
-            username = string.match(author, "%((.-)%)")
-            pseud = string.match(author, "^(.-)%s*%(")
-        end
-        
-        UIManager:scheduleIn(1, function()
-            AO3Manager:showUserInfo(username, pseud)
-        end)
-        UIManager:show(InfoMessage:new{
-            text = _("Opening Author: " .. author),
-            timeout = 1,
-        })
-    end
-
-    local ficResults = searchResult.works
-
-    local kv_pairs = self:generateTable({}, ficResults)
-    local total_fic_count = searchResult.count
-
+    local kv_pairs = self:generateTable({}, ficResults, updateFanficCallback, downloadFanficCallback)
+    local total_fic_count = ficResults.total
+    ficResults.total = nil
     self.fanfics_loaded = ficResults
 
     local BrowseWindow = KeyValuePage:extend({
@@ -329,7 +309,7 @@ function FanficBrowser:show(searchResult)
     BrowseWindow._populateItems = function(selfself)
         if selfself.show_page == selfself.pages then
             -- Fetch more results if on the last page
-            local newFics = searchResult.fetchNextPage()
+            local newFics = fetchNextPage()
             if newFics and #newFics > 0 then
                 selfself:addNewFanfics(newFics)
             end
@@ -340,7 +320,7 @@ function FanficBrowser:show(searchResult)
     end
 
     BrowseWindow.addNewFanfics = function(selfself, newFics)
-        selfself.kv_pairs = self:generateTable(selfself.kv_pairs, newFics)
+        selfself.kv_pairs = self:generateTable(selfself.kv_pairs, newFics, updateFanficCallback, downloadFanficCallback)
 
         newFics.total = nil
         -- Add new works to loaded fanfics table
@@ -365,12 +345,12 @@ function FanficBrowser:show(searchResult)
     end
 
     BrowseWindow.reload = function(selfself)
-        selfself.kv_pairs = self:generateTable({}, self.fanfics_loaded)
+        selfself.kv_pairs = self:generateTable({}, self.fanfics_loaded, updateFanficCallback, downloadFanficCallback)
 
         -- Update the total number of pages
         selfself.pages = math.ceil(#selfself.kv_pairs / selfself.items_per_page)
         if (self.browse_window) then
-            MenuStack.menu_stack[self.browse_window] = nil
+            self.Fanfic.menu_stack[self.browse_window] = nil
         end
         self.browse_window = BrowseWindow:new({
             title = selfself.title,
@@ -381,7 +361,7 @@ function FanficBrowser:show(searchResult)
             show_page = selfself.show_page,
             value_overflow_align = "center",
         })
-        MenuStack.menu_stack[self.browse_window] = true
+        self.Fanfic.menu_stack[self.browse_window] = true
         self.browse_window:setMaximumPageValueCount(self.items_per_fic)
         UIManager:show(self.browse_window)
         UIManager:close(selfself)
@@ -397,7 +377,7 @@ function FanficBrowser:show(searchResult)
     end
 
     BrowseWindow.onClose = function(selfself)
-        MenuStack.menu_stack[selfself] = nil
+        self.Fanfic.menu_stack[selfself] = nil
         return KeyValuePage.onClose(selfself)
     end
 
@@ -413,7 +393,7 @@ function FanficBrowser:show(searchResult)
         show_page = 1,
     })
 
-    MenuStack.menu_stack[self.browse_window] = true
+    self.Fanfic.menu_stack[self.browse_window] = true
 
     self.browse_window:setMaximumPageValueCount(self.items_per_fic)
 
