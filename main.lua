@@ -3,6 +3,7 @@ local _ = require("gettext")
 local UIManager = require("ui/uimanager")
 local DownloadedFanfics = require("downloaded_fanfics")
 local FanficMenu = require("fanfic_menu")
+local FanficBrowser = require("fanficbrowser")
 local FanficReader = require("fanfic_reader")
 local Event = require("ui/event")
 local Dispatcher = require("dispatcher")
@@ -44,6 +45,20 @@ function Fanfic:onDispatcherRegisterActions()
         general = true,
     })
 
+    Dispatcher:registerAction("AO3Downloader_ShowFanficReader", {
+        category = "none",
+        event = "OpenAO3FanficReader",
+        title = _("AO3 Downloader: open fanfic"),
+        general = true,
+    })
+    
+    Dispatcher:registerAction("AO3Downloader_ShowFanficBrowser", {
+        category = "none",
+        event = "OpenAO3FanficBrowser",
+        title = _("AO3 Downloader: open fanfic details"),
+        general = true,
+    })
+
 end
 
 function Fanfic:onOpenAO3DownloaderMenu()
@@ -53,6 +68,14 @@ function Fanfic:onOpenAO3DownloaderMenu()
 
     self.menu = FanficMenu:show()
     UIManager:show(self.menu)
+end
+
+function Fanfic:onOpenAO3FanficReader(options)
+    FanficReader:show(options)
+end
+
+function Fanfic:onOpenAO3FanficBrowser(searchResult)
+    FanficBrowser:show(searchResult)
 end
 
 return Fanfic
