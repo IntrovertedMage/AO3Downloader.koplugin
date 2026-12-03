@@ -527,46 +527,51 @@ function FanficCardPage:buildCard(fanfic)
     }
 
     -- Icons, title, author and saved status
-    addElement(HorizontalGroup:new {
-        align = "top",
-        VerticalGroup:new {
-            VerticalSpan:new { width = Size.padding.default },
-            ImageWidget:new {
-                file = rating_paths[fanfic.rating or "Not Rated"],
-                width = Screen:scaleBySize(36),
-                height = Screen:scaleBySize(36),
-                image_disposable = false
+    if fanfic.id then
+        addElement(HorizontalGroup:new {
+            align = "top",
+            VerticalGroup:new {
+                VerticalSpan:new { width = Size.padding.default },
+                ImageWidget:new {
+                    file = rating_paths[fanfic.rating or "Not Rated"],
+                    width = Screen:scaleBySize(36),
+                    height = Screen:scaleBySize(36),
+                    image_disposable = false
+                },
+                VerticalSpan:new { width = Size.padding.small },
+                ImageWidget:new {
+                    file = (#fanfic.warnings > 0) and (warning_paths[fanfic.warnings[1]] or warning_paths["Yes"]) or (warning_paths["No Archive Warnings Apply"]),
+                    width = Screen:scaleBySize(36),
+                    height = Screen:scaleBySize(36),
+                    image_disposable = false
+                },
+                VerticalSpan:new { width = Size.padding.default},
             },
-            VerticalSpan:new { width = Size.padding.small },
-            ImageWidget:new {
-                file = (#fanfic.warnings > 0) and (warning_paths[fanfic.warnings[1]] or warning_paths["Yes"]) or (warning_paths["No Archive Warnings Apply"]),
-                width = Screen:scaleBySize(36),
-                height = Screen:scaleBySize(36),
-                image_disposable = false
+            HorizontalSpan:new { width = Size.padding.small },
+            VerticalGroup:new {
+                VerticalSpan:new { width = Size.padding.default},
+                ImageWidget:new {
+                    file = fanfic.category and (category_paths[fanfic.category:lower()] or category_paths["other"]) or category_paths["none"],
+                    width = Screen:scaleBySize(36),
+                    height = Screen:scaleBySize(36),
+                    image_disposable = false
+                },
+                VerticalSpan:new { width = Size.padding.small },
+                ImageWidget:new {
+                    file = complete_paths[fanfic.iswip] or complete_paths["N/A"],
+                    width = Screen:scaleBySize(36),
+                    height = Screen:scaleBySize(36),
+                    image_disposable = false
+                },
+                VerticalSpan:new { width = Size.padding.default},
             },
-            VerticalSpan:new { width = Size.padding.default},
-        },
-        HorizontalSpan:new { width = Size.padding.small },
-        VerticalGroup:new {
-            VerticalSpan:new { width = Size.padding.default},
-            ImageWidget:new {
-                file = fanfic.category and (category_paths[fanfic.category:lower()] or category_paths["other"]) or category_paths["none"],
-                width = Screen:scaleBySize(36),
-                height = Screen:scaleBySize(36),
-                image_disposable = false
-            },
-            VerticalSpan:new { width = Size.padding.small },
-            ImageWidget:new {
-                file = complete_paths[fanfic.iswip] or complete_paths["N/A"],
-                width = Screen:scaleBySize(36),
-                height = Screen:scaleBySize(36),
-                image_disposable = false
-            },
-            VerticalSpan:new { width = Size.padding.default},
-        },
-        HorizontalSpan:new { width = Size.padding.default },
-        title_group_widget
-    })
+            HorizontalSpan:new { width = Size.padding.default },
+            title_group_widget
+        })
+    else
+        addElement(title_group_widget)
+    end
+
 
     addSpacing(Size.padding.small)
     addElement(LineWidget:new{
@@ -711,17 +716,19 @@ function FanficCardPage:buildCard(fanfic)
             })
         end
 
-        addElement(makeTappable(tag_section_widget,function()
-            self:onTagTap(fanfic)
-        end))
+        if fanfic.id then
+            addElement(makeTappable(tag_section_widget,function()
+                self:onTagTap(fanfic)
+            end))
 
-        -- == SEPARATOR before summary ==
-        addSpacing(Size.padding.small)
-        addElement(LineWidget:new{
-            dimen = Geom:new{ w = content_width, h = Size.line.medium },
-            background = Blitbuffer.COLOR_DARK_GRAY,
-        })
-        addSpacing(Size.padding.small)
+            -- == SEPARATOR before summary ==
+            addSpacing(Size.padding.small)
+            addElement(LineWidget:new{
+                dimen = Geom:new{ w = content_width, h = Size.line.medium },
+                background = Blitbuffer.COLOR_DARK_GRAY,
+            })
+            addSpacing(Size.padding.small)
+        end
     end
 
     -- == SUMMARY ==
@@ -842,12 +849,6 @@ function FanficCardPage:onTitleTap(fanfic)
                         UIManager:close(dialog)
                     end
                 },
-                {
-                    text="Delete",
-                    callback = function ()
-                        UIManager:close(dialog)
-                    end
-                }
             }
         },
     }

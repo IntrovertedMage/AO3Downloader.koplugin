@@ -1880,8 +1880,6 @@ function AO3WebParser:parseCollectionMeta(root)
         table.insert(tags, a:getcontent():match("^%s*(.-)%s*$"))
     end
     collection_meta.tags = #tags > 0 and table.concat(tags, ", ") or nil
-
-    collection_meta.bookmarks = root:select("a[href^='/collections/'][href$='/bookmarks']")[1]:getcontent()
     
     collection_meta.is_restricted = false
 
