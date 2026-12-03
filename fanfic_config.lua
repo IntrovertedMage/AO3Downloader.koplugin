@@ -73,7 +73,7 @@ local function createConfig()
         settings:close()
     end
 
-    -- Removes value from the stored list setting if present, otherwise appends it; returns true when added.
+    -- Returns true when value was added.
     function config:toggleInSetting(key, value)
         local list = self:readSetting(key, {})
         local index = util.arrayContains(list, value)

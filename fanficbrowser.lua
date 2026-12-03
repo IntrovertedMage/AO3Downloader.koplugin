@@ -1,10 +1,10 @@
 local ButtonDialog = require("ui/widget/buttondialog")
-local KeyValuePage = require("ui/widget/keyvaluepage")
+local KVWindow = require("kv_window")
 local UIManager = require("ui/uimanager")
 local DownloadedFanfics = require("downloaded_fanfics")
 local Config = require("fanfic_config")
 local _ = require("gettext")
-local Cancellable = require("cancellable")
+local FanficActions = require("fanfic_actions")
 local AO3WebParser = require("ao3_parser")
 local util = require("util")
 local FFIUtil = require("ffi/util")
@@ -13,20 +13,12 @@ local T = FFIUtil.template
 local ITEMS_PER_FIC = 14 -- rows per work, so each page shows one work
 
 local FanficBrowser = {
-    Fanfic = nil,
-    -- per window, set on the instance show() makes: browse_window, title, pager (UIResult.paged)
+    -- per window, set on the instance show() makes: browse_window, title, pager (KVWindow.pager)
 }
-
-local BrowseWindow = KeyValuePage:extend{}
-
-function BrowseWindow:onClose()
-    FanficBrowser.Fanfic.menu_stack[self] = nil
-    return KeyValuePage.onClose(self)
-end
 
 function FanficBrowser:showAuthor(name)
     local username, pseud = AO3WebParser.parseAuthorName(util.trim(name))
-    self.Fanfic:showUserInfo(username, pseud)
+    FanficActions.showUser(username, pseud)
 end
 
 function FanficBrowser:generateTable(kv_pairs, ficResults)
@@ -76,7 +68,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
                                 {
                                     text = _("Update"),
                                     callback = function()
-                                        self.Fanfic:UpdateFanfic(downloadedFanfic)
+                                        FanficActions.updateWork(downloadedFanfic)
                                         UIManager:close(dialog)
                                     end,
                                 },
@@ -84,7 +76,7 @@ function FanficBrowser:generateTable(kv_pairs, ficResults)
                                     text = _("Open"),
                                     callback = function()
                                         UIManager:close(dialog)
-                                        self.Fanfic:onOpenFanficReader(downloadedFanfic.path, downloadedFanfic)
+                                        FanficActions.openReader(downloadedFanfic.path, downloadedFanfic)
                                     end,
                                 },
                                 {
@@ -230,11 +222,8 @@ function FanficBrowser:showDownloadDialog(fanfic)
                 {
                     text = "Yes",
                     callback = function()
-                        -- the outer action keeps DownloadFanfic's result, so the list can show it as downloaded
-                        Cancellable.run(_("Downloading work…"), function()
-                            if self.Fanfic:DownloadFanfic(fanfic.id) then
-                                self:refresh()
-                            end
+                        FanficActions.downloadWork(fanfic.id, function()
+                            self:refresh()
                         end)
                         UIManager:close(confirmDialog)
                     end,
@@ -270,54 +259,21 @@ function FanficBrowser:showAdultWarningDialog(fanfic)
     UIManager:show(warningDialog)
 end
 
--- Rebuilds the window from the loaded works on the page it was showing, replacing the old one.
+-- The "Load more works…" row sits on the page after the last work, so the first new work lands on that same page.
 function FanficBrowser:refresh()
     local kv_pairs = self:generateTable({}, self.pager.items)
-    if not self.pager.done then
-        table.insert(kv_pairs, {
-            _("Load more works…"),
-            "",
-            callback = function()
-                self:loadMore()
-            end,
-        })
-    end
-
-    local old = self.browse_window
-    self.browse_window = BrowseWindow:new{
+    table.insert(kv_pairs, self.pager:moreRow(_("works"), function()
+        self:refresh()
+    end))
+    self.browse_window = KVWindow.replace(self.browse_window, {
         title = self.title,
-        title_bar_fm_style = true,
-        is_popout = false,
-        is_borderless = true,
         kv_pairs = kv_pairs,
-        show_page = old and old.show_page or 1,
         value_overflow_align = "center",
-    }
-    local window = self.browse_window
-    if window.items_per_page > ITEMS_PER_FIC then
-        window.items_per_page = ITEMS_PER_FIC
-        window.pages = math.ceil(#kv_pairs / ITEMS_PER_FIC)
-    end
-    -- reaching the end drops the "Load more works…" row, which was alone on the last page
-    window.show_page = math.max(1, math.min(window.show_page, window.pages))
-    window:_populateItems()
-    self.Fanfic.menu_stack[window] = true
-    UIManager:show(window)
-    if old then
-        self.Fanfic.menu_stack[old] = nil -- UIManager:close doesn't call onClose
-        UIManager:close(old)
-    end
+        max_items_per_page = ITEMS_PER_FIC,
+    }, true)
 end
 
--- The "Load more works…" row sits on the page after the last work, so the first new work lands on that same page.
-FanficBrowser.loadMore = Cancellable.wrap(_("Loading more works…"), function(self)
-    if self.pager:loadMore(_("works")) then
-        self:refresh()
-    end
-end)
-
-function FanficBrowser:show(Fanfic, pager, total)
-    FanficBrowser.Fanfic = Fanfic -- BrowseWindow:onClose reads it
+function FanficBrowser:show(pager, total)
     setmetatable({
         title = T("(%1) Tap fanfic title to download", total or "?"),
         pager = pager,

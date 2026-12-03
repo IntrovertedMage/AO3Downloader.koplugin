@@ -1,6 +1,6 @@
 local T = require("ffi/util").template
 local util = require("util")
-local encode = require("ao3_http").encode
+local encode = require("url").encode
 
 local AO3WebParser = {}
 
@@ -32,12 +32,10 @@ local function stripTags(str)
     return (str:gsub("<[^>]+>", ""))
 end
 
--- HTML to plain text, keeping <br> and paragraph breaks.
 local function htmlToText(str)
     return unescape(trim(stripTags(str:gsub("<br%s*/?>", "\n"):gsub("</p>", "\n\n"))))
 end
 
--- Unescaped text of el without inner tags, or default when el is nil.
 local function textOf(el, default)
     if not el then
         return default
@@ -49,7 +47,6 @@ local function toNumber(text)
     return tonumber((text:gsub(",", "")), 10)
 end
 
--- Unescaped texts of the elements matching selector inside each of containers (nil entries allowed).
 local function linkTexts(containers, selector)
     local texts = {}
     for _, container in ipairs(containers) do
@@ -64,7 +61,6 @@ local function joinedOrNil(list)
     return #list > 0 and table.concat(list, ", ") or nil
 end
 
--- Normalizes a comma-separated value to trimmed, non-empty items joined by ", ".
 local function joinTrimmed(value)
     local items = {}
     for item in (value or ""):gmatch("[^,]+") do
@@ -76,7 +72,6 @@ local function joinTrimmed(value)
     return table.concat(items, ", ")
 end
 
--- Count in the first link matching selector whose text reads "<label> (<n>)".
 local function countLink(root, selector, label)
     for _, link in ipairs(root:select(selector)) do
         local count = link:getcontent():match(label .. "%s*%((%d+)%)")
@@ -90,7 +85,6 @@ local function attribute(el, name)
     return el and el.attributes and el.attributes[name]
 end
 
--- Series entries ({ part, title, id }) from items, each holding a series link; partOf(item) gives its part number.
 local function parseSeries(items, partOf)
     local series = {}
     for _, item in ipairs(items) do
@@ -114,7 +108,6 @@ local function addWorks(list, elements)
     end
 end
 
--- Returns the text of a form's error box, or nil when there is none.
 function AO3WebParser.parseFormError(root)
     local error_element = root:select("div.#error")[1]
     return error_element and textOf(error_element)
@@ -447,7 +440,6 @@ function AO3WebParser.parseUsersWorkBookmark(root)
     local notesElement = form:select("textarea#bookmark_notes")[1]
     return {
         notes = notesElement and htmlToText(notesElement:getcontent()) or "",
-        -- tags and collections are comma-separated text inputs
         tags = joinTrimmed(attribute(form:select("input#bookmark_tag_string")[1], "value")),
         collections = joinTrimmed(attribute(form:select("input#bookmark_collection_names")[1], "value")),
         private = attribute(form:select("input#bookmark_private")[1], "checked") == "checked",

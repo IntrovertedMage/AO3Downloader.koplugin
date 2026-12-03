@@ -1,25 +1,17 @@
-
-local KeyValuePage = require("ui/widget/keyvaluepage")
+local KVWindow = require("kv_window")
 local UIManager = require("ui/uimanager")
 local FFIUtil = require("ffi/util")
 local T = FFIUtil.template
 local InfoMessage = require("ui/widget/infomessage")
 local Cancellable = require("cancellable")
+local FanficActions = require("fanfic_actions")
 local UIResult = require("ui_result")
 local AO3DownloaderClient = require("AO3_downloader_client")
 local _ = require("gettext")
 
 local AO3UserBrowser = {
-    Fanfic = nil,
     userData = nil,
-    uiManager = nil,
-    menu = nil,
     menu_layers = {},
-}
-
-local UserWindow = KeyValuePage:extend{
-    title = "",
-    kv_pairs = {},
 }
 
 function AO3UserBrowser:GoDownInMenu(new_title, new_keypairs)
@@ -41,14 +33,9 @@ function AO3UserBrowser:GoUpInMenu()
 end
 
 
-function AO3UserBrowser:show(userData, ui, fanfic)
+function AO3UserBrowser:show(userData)
     self.userData = userData
-    self.ui = ui
-    self.Fanfic = fanfic
-
     self:reloadProfile()
-
-
 end
 
 function AO3UserBrowser:generateMenuTable()
@@ -66,7 +53,6 @@ function AO3UserBrowser:generateMenuTable()
         is_bookmarked and "★ Remove user from bookmarks" or "☆ Bookmark user",
         "",
         callback = function()
-            -- re-reads the current list, toggles this user in it, and persists it
             local added = Config:toggleInSetting("bookmarkedUsers", user_display_name)
             UIManager:show(InfoMessage:new({
                 text = T("User: '%1' has been %2.", user_display_name,
@@ -180,41 +166,18 @@ function AO3UserBrowser:reloadProfile()
 end
 
 function AO3UserBrowser:loadPage(title, menu_table, keeping_current_page)
-    local set_page = 1
-    if keeping_current_page and self.AO3UserWindow then
-        set_page = self.AO3UserWindow.show_page
-    end
-    if self.AO3UserWindow then
-        UIManager:close(self.AO3UserWindow)
-        self.Fanfic.menu_stack[self.AO3UserWindow] = nil
-    end
-
-    self.AO3UserWindow = UserWindow:new({
+    self.AO3UserWindow = KVWindow.replace(self.AO3UserWindow, {
         title = title,
         kv_pairs = menu_table,
-        title_bar_fm_style = true,
-        is_popout = false,
-        is_borderless = true,
-        show_page = set_page,
-    })
-    -- KeyValuePage doesn't clamp show_page; the page can shrink once the "Load more" row goes
-    local window = self.AO3UserWindow
-    if window.show_page > math.max(window.pages, 1) then
-        window.show_page = math.max(window.pages, 1)
-        window:_populateItems()
-    end
-    self.Fanfic.menu_stack[self.AO3UserWindow] = true
-    UIManager:show(self.AO3UserWindow)
+    }, keeping_current_page)
 end
 
 function AO3UserBrowser:openFanficBrowserForCategory(category, total, fandom_id)
-    self.Fanfic:browse(_("Loading works…"), function(page)
+    FanficActions.browse(_("Loading works…"), function(page)
         return AO3DownloaderClient:getWorksFromUserPage(self.userData.username, self.userData.pseud, category, fandom_id, page)
     end, total or 0)
 end
 
--- Shows a paged list of series or collections; tapping one browses its works.
--- detailRows(item) returns the key/value rows shown under each item's title.
 function AO3UserBrowser:openPagedList(title, pager, fetchWorks, detailRows)
     local function buildMenu()
         local kv_pairs = { {
@@ -231,7 +194,7 @@ function AO3UserBrowser:openPagedList(title, pager, fetchWorks, detailRows)
                 "",
                 separator = true,
                 callback = function()
-                    self.Fanfic:browse(_("Loading works…"), function(page)
+                    FanficActions.browse(_("Loading works…"), function(page)
                         return fetchWorks(item.id, page)
                     end, item.work_count or 0)
                 end,
@@ -241,24 +204,14 @@ function AO3UserBrowser:openPagedList(title, pager, fetchWorks, detailRows)
             end
             kv_pairs[#kv_pairs].separator = true
         end
-        if pager.done then
-            return kv_pairs
-        end
-        table.insert(kv_pairs, {
-            T("Load more %1…", title:lower()),
-            "",
-            callback = Cancellable.wrap(T(_("Loading more %1…"), title:lower()), function()
-                if pager:loadMore(title:lower()) then
-                    self:loadPage(title, buildMenu(), true)
-                end
-            end),
-        })
+        table.insert(kv_pairs, pager:moreRow(title:lower(), function()
+            self:loadPage(title, buildMenu(), true)
+        end))
         return kv_pairs
     end
     self:GoDownInMenu(title, buildMenu())
 end
 
--- Appends the summary row when there is one.
 local function withSummary(rows, summary)
     if summary and summary ~= "" then
         table.insert(rows, { "Summary:", summary })
@@ -267,7 +220,7 @@ local function withSummary(rows, summary)
 end
 
 AO3UserBrowser.openUserSeriesList = Cancellable.wrap(_("Loading series…"), function(self)
-    local pager = UIResult.paged(function(page)
+    local pager = KVWindow.pager(function(page)
         return AO3DownloaderClient:getUserSeries(self.userData.username, self.userData.pseud, page)
     end)
     if not pager then
@@ -287,7 +240,7 @@ AO3UserBrowser.openUserSeriesList = Cancellable.wrap(_("Loading series…"), fun
 end)
 
 AO3UserBrowser.openUserCollectionsList = Cancellable.wrap(_("Loading collections…"), function(self)
-    local pager = UIResult.paged(function(page)
+    local pager = KVWindow.pager(function(page)
         return AO3DownloaderClient:getUserCollections(self.userData.username, page)
     end)
     if not pager then
@@ -324,7 +277,7 @@ AO3UserBrowser.openPseudsList = Cancellable.wrap(_("Loading pseuds…"), functio
                 T("%1 (%2 works) (%3 recs)", pseud.name, pseud.works_count, pseud.recs_count),
                 "",
                 callback = function()
-                    self.Fanfic:showUserInfo(self.userData.username, pseud.name)
+                    FanficActions.showUser(self.userData.username, pseud.name)
                 end,
             })
 

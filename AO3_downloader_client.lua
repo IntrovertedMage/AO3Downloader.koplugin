@@ -6,6 +6,7 @@ local FFIUtil = require("ffi/util")
 local T = FFIUtil.template
 local Config = require("fanfic_config")
 local HTTPQueryHandler = require("ao3_http")
+local URL = require("url")
 local AO3WebParser = require("ao3_parser")
 local htmlparser = require("htmlparser")
 local json = require("rapidjson")
@@ -13,11 +14,15 @@ htmlparser_looplimit = 1000000000
 
 local AO3DownloaderClient = {}
 
+local function ao3URL(path, query)
+    local base = Config:getAO3Domain() .. path
+    return query and URL.withQuery(base, query) or base
+end
+
 local function failure(error_message, result)
     return nil, T("%1 Status: %2", error_message, result.error or result.status or "unknown error")
 end
 
--- Returns the parsed page, or nil and an error; opts.not_found replaces the message on a 404.
 local function getPage(url, error_message, opts)
     local result, body = HTTPQueryHandler.get(url, opts)
     if not result.success then
@@ -29,7 +34,6 @@ local function getPage(url, error_message, opts)
     return htmlparser.parse(body)
 end
 
--- Returns parse(root) for the page at url, or nil and an error.
 local function parsePage(url, error_message, parse, opts)
     local root, err = getPage(url, error_message, opts)
     if not root then
@@ -50,7 +54,6 @@ local function getJSON(url, error_message)
     return data
 end
 
--- POSTs a form; returns the result and body when its status is one of ok_statuses, else nil and an error.
 local function postAction(url, fields, ok_statuses, error_message, opts)
     local result, body = HTTPQueryHandler.postForm(url, fields, opts)
     for _, status in ipairs(ok_statuses) do
@@ -63,7 +66,7 @@ end
 
 local function fetchToken()
     logger.dbg("AO3Downloader.koplugin: Requesting AO3 token…")
-    local data, err = getJSON(Config:getAO3Domain() .. "/token_dispenser.json", "Failed to request AO3 token.")
+    local data, err = getJSON(ao3URL("/token_dispenser.json"), "Failed to request AO3 token.")
     if data and not data.token then
         data, err = nil, "AO3 token not found in response."
     end
@@ -73,7 +76,6 @@ local function fetchToken()
     return data.token
 end
 
--- Returns the session, or nil and an error unless logged in.
 local function requireLogin(action)
     local session, err = AO3DownloaderClient:GetSessionStatus()
     if not session then
@@ -85,7 +87,6 @@ local function requireLogin(action)
     return session
 end
 
--- Like requireLogin, with a fresh authenticity token in session.token.
 local function requireLoginToken(action)
     local session, err = requireLogin(action)
     if not session then
@@ -98,9 +99,8 @@ local function requireLoginToken(action)
     return session
 end
 
--- Follows a login/logout redirect and checks the page body has the expected class.
 local function followSessionRedirect(result, error_message, body_class, mismatch_message)
-    local root, err = getPage(result.response_headers["location"] or Config:getAO3Domain(), error_message)
+    local root, err = getPage(result.response_headers["location"] or ao3URL(""), error_message)
     if not root then
         return nil, err
     end
@@ -111,7 +111,7 @@ local function followSessionRedirect(result, error_message, body_class, mismatch
 end
 
 function AO3DownloaderClient:startLoggedInSession(username, password)
-    local homepage_url = Config:getAO3Domain()
+    local homepage_url = ao3URL("")
 
     local homepage = HTTPQueryHandler.get(homepage_url)
     if not homepage.success then
@@ -146,7 +146,7 @@ function AO3DownloaderClient:endLoggedInSession()
     end
 
     local result
-    result, err = postAction(Config:getAO3Domain() .. "/users/logout", {
+    result, err = postAction(ao3URL("/users/logout"), {
         ["_method"] = "delete",
         ["authenticity_token"] = token,
     }, { 302 }, "Failed to perform logout request.")
@@ -158,10 +158,9 @@ function AO3DownloaderClient:endLoggedInSession()
         "Logout may have failed; still appears to be logged in.")
 end
 
--- Returns { logged_in, username }.
 function AO3DownloaderClient:GetSessionStatus()
     logger.dbg("AO3Downloader.koplugin: Checking AO3 session status…")
-    local root, err = getPage(Config:getAO3Domain(), "Failed to access AO3 homepage.")
+    local root, err = getPage(ao3URL(""), "Failed to access AO3 homepage.")
     if not root then
         return nil, err
     end
@@ -181,17 +180,16 @@ end
 
 function AO3DownloaderClient:getWorkMetadata(work_id)
     logger.dbg("AO3Downloader.koplugin: Fetching metadata for work ID: " .. tostring(work_id))
-    local work_metadata, err = parsePage(T("%1/works/%2", Config:getAO3Domain(), work_id), "Failed to fetch work metadata.",
+    local work_metadata, err = parsePage(ao3URL(T("/works/%1", work_id)), "Failed to fetch work metadata.",
         AO3WebParser.parseWorkPage, { cookies = { ["view_adult"] = "true" } })
     if work_metadata then
         work_metadata.id = work_id
-        work_metadata.epub_link = work_metadata.epub_href and Config:getAO3Domain() .. work_metadata.epub_href
+        work_metadata.epub_link = work_metadata.epub_href and ao3URL(work_metadata.epub_href)
         work_metadata.epub_href = nil
     end
     return work_metadata, err
 end
 
--- Returns the filepath written.
 function AO3DownloaderClient:downloadEpub(download_link, filepath)
     logger.dbg("AO3Downloader.koplugin: Downloading EPUB from link: " .. tostring(download_link) .. " to filepath: " .. tostring(filepath))
     if not download_link or not download_link:match("^https?://") then
@@ -228,13 +226,48 @@ local function listWorks(url, error_message)
     return parsePage(url, error_message, AO3WebParser.parseWorkSearchResults)
 end
 
-function AO3DownloaderClient:searchByParameters(parameters, page_no)
-    logger.dbg("AO3Downloader.koplugin: Executing work search by parameters. Page no: " .. tostring(page_no))
-    local query = { commit = "Sort and Filter", page = page_no or 1 }
-    for key, value in pairs(parameters) do
-        query[key] = value
+local function joinedTags(list)
+    return list and table.concat(list, ",")
+end
+
+function AO3DownloaderClient:searchByFilter(filter, page_no)
+    logger.dbg("AO3Downloader.koplugin: Executing work search by filter. Page no: " .. tostring(page_no))
+    local excluded = {}
+    for _, key in ipairs({ "exclude_fandom_names", "exclude_characters", "exclude_relationships", "exclude_additional_tags" }) do
+        if filter[key] and #filter[key] > 0 then
+            table.insert(excluded, joinedTags(filter[key]))
+        end
     end
-    return listWorks(HTTPQueryHandler.withQuery(Config:getAO3Domain() .. "/works", query), "Search request failed.")
+
+    local query = {
+        commit = "Sort and Filter",
+        page = page_no or 1,
+        tag_id = filter.main_tag,
+        ["work_search[complete]"] = filter.completion_status,
+        ["work_search[crossover]"] = filter.crossovers,
+        ["work_search[single_chapter]"] = filter.single_chapter,
+        ["work_search[word_count]"] = filter.word_count,
+        ["work_search[language_id]"] = filter.language_id,
+        ["work_search[date_from]"] = filter.date_from,
+        ["work_search[date_to]"] = filter.date_to,
+        ["work_search[rating_ids]"] = filter.rating,
+        ["work_search[archive_warning_ids][]"] = filter.warnings,
+        ["exclude_work_search[archive_warning_ids][]"] = filter.exclude_warnings,
+        ["work_search[category_ids][]"] = filter.categories,
+        ["exclude_work_search[category_ids][]"] = filter.exclude_categories,
+        ["work_search[fandom_names]"] = joinedTags(filter.fandom_names),
+        ["work_search[character_names]"] = joinedTags(filter.characters),
+        ["work_search[relationship_names]"] = joinedTags(filter.relationships),
+        ["work_search[freeform_names]"] = joinedTags(filter.additional_tags),
+        ["work_search[excluded_tag_names]"] = table.concat(excluded, ","),
+        ["work_search[hits]"] = filter.hits,
+        ["work_search[kudos_count]"] = filter.kudos,
+        ["work_search[comments_count]"] = filter.comments,
+        ["work_search[bookmarks_count]"] = filter.bookmarks,
+        ["work_search[sort_column]"] = filter.sort_by,
+        ["work_search[sort_direction]"] = filter.sort_direction,
+    }
+    return listWorks(ao3URL("/works", query), "Search request failed.")
 end
 
 function AO3DownloaderClient:searchByTag(tag_name, sort_by, page_no)
@@ -244,7 +277,7 @@ function AO3DownloaderClient:searchByTag(tag_name, sort_by, page_no)
         :gsub("&", "*a*")
         :gsub("%.", "*d*")
 
-    local url = HTTPQueryHandler.withQuery(T("%1/tags/%2/works", Config:getAO3Domain(), HTTPQueryHandler.encode(encoded_tag_name)), {
+    local url = ao3URL(T("/tags/%1/works", URL.encode(encoded_tag_name)), {
         page = page_no or 1,
         ["work_search[sort_column]"] = sort_by or "revised_at",
     })
@@ -257,7 +290,7 @@ function AO3DownloaderClient:searchForTags(search_query, tag_type)
         return nil, "Tag search query cannot be empty"
     end
 
-    local url = HTTPQueryHandler.withQuery(Config:getAO3Domain() .. "/tags/search", {
+    local url = ao3URL("/tags/search", {
         ["tag_search[name]"] = search_query,
         ["tag_search[fandoms]"] = "",
         ["tag_search[type]"] = tag_type or "Fandom",
@@ -271,23 +304,23 @@ end
 
 function AO3DownloaderClient:getWorksFromSeries(series_id, page_no)
     logger.dbg("AO3Downloader.koplugin: Fetching works from series ID: " .. tostring(series_id) .. ", page no: " .. tostring(page_no))
-    return listWorks(T("%1/series/%2?page=%3", Config:getAO3Domain(), series_id, page_no or 1), "Failed to fetch series works.")
+    return listWorks(ao3URL(T("/series/%1", series_id), { page = page_no or 1 }), "Failed to fetch series works.")
 end
 
 function AO3DownloaderClient:getWorksFromCollection(collection_id, page_no)
     logger.dbg("AO3Downloader.koplugin: Fetching works from collection ID: " .. tostring(collection_id) .. ", page no: " .. tostring(page_no))
-    return listWorks(T("%1/collections/%2/works?page=%3", Config:getAO3Domain(), collection_id, page_no or 1), "Failed to fetch collection works.")
+    return listWorks(ao3URL(T("/collections/%1/works", collection_id), { page = page_no or 1 }), "Failed to fetch collection works.")
 end
 
 function AO3DownloaderClient:getWorksFromUserPage(username, pseud, category, fandom_id, page_no)
     logger.dbg("AO3Downloader.koplugin: Fetching works from user page. Username: " .. tostring(username) .. ", category: " .. tostring(category) .. (fandom_id and (", fandom ID: " .. tostring(fandom_id)) or "") .. ", page no: " .. tostring(page_no))
-    local url
+    local path
     if category == "gifts" then
-        url = T("%1/users/%2/gifts", Config:getAO3Domain(), username)
+        path = T("/users/%1/gifts", username)
     else
-        url = T("%1/users/%2/pseuds/%3/%4", Config:getAO3Domain(), username, HTTPQueryHandler.encode(pseud), category)
+        path = T("/users/%1/pseuds/%2/%3", username, URL.encode(pseud), category)
     end
-    url = HTTPQueryHandler.withQuery(url, { fandom_id = fandom_id, page = page_no or 1 })
+    local url = ao3URL(path, { fandom_id = fandom_id, page = page_no or 1 })
 
     local parse = category == "bookmarks" and AO3WebParser.parseUserBookmarks or AO3WebParser.parseWorkSearchResults
     return parsePage(url, "Failed to fetch user works.", parse)
@@ -300,7 +333,7 @@ function AO3DownloaderClient:getWorksFromAccountHistory(marked_for_later, page_n
     end
 
     logger.dbg("AO3Downloader.koplugin: Fetching works from account history page. Username: " .. tostring(session.username) .. ", page no: " .. tostring(page_no))
-    local url = HTTPQueryHandler.withQuery(T("%1/users/%2/readings", Config:getAO3Domain(), session.username), {
+    local url = ao3URL(T("/users/%1/readings", session.username), {
         show = marked_for_later and "to-read" or "",
         page = page_no or 1,
     })
@@ -309,18 +342,18 @@ end
 
 function AO3DownloaderClient:getUserSeries(username, pseud, page_no)
     logger.dbg("AO3Downloader.koplugin: Fetching series for user: " .. tostring(username) .. ", page no: " .. tostring(page_no))
-    return parsePage(T("%1/users/%2/pseuds/%3/series?page=%4", Config:getAO3Domain(), username, HTTPQueryHandler.encode(pseud), page_no or 1),
+    return parsePage(ao3URL(T("/users/%1/pseuds/%2/series", username, URL.encode(pseud)), { page = page_no or 1 }),
         "Failed to fetch user series.", AO3WebParser.parseUserSeriesPage)
 end
 
 function AO3DownloaderClient:getUserCollections(username, page_no)
     logger.dbg("AO3Downloader.koplugin: Fetching collections for user: " .. tostring(username) .. ", page no: " .. tostring(page_no))
-    return parsePage(T("%1/users/%2/collections?page=%3", Config:getAO3Domain(), username, page_no or 1),
+    return parsePage(ao3URL(T("/users/%1/collections", username), { page = page_no or 1 }),
         "Failed to fetch user collections.", AO3WebParser.parseUserCollectionsPage)
 end
 
 function AO3DownloaderClient:getUserData(username, pseud)
-    local user_data, err = parsePage(T("%1/users/%2/pseuds/%3", Config:getAO3Domain(), username, HTTPQueryHandler.encode(pseud)),
+    local user_data, err = parsePage(ao3URL(T("/users/%1/pseuds/%2", username, URL.encode(pseud))),
         "Failed to fetch user data.", AO3WebParser.parseUserPage, { not_found = T("User '%1' not found.", username) })
     if user_data then
         user_data.username = username
@@ -329,12 +362,12 @@ function AO3DownloaderClient:getUserData(username, pseud)
 end
 
 function AO3DownloaderClient:getUserPseuds(username)
-    return parsePage(T("%1/users/%2/pseuds", Config:getAO3Domain(), username),
+    return parsePage(ao3URL(T("/users/%1/pseuds", username)),
         "Failed to fetch user pseuds.", AO3WebParser.parseUserPseuds, { not_found = T("User '%1' not found.", username) })
 end
 
 function AO3DownloaderClient:getAccountPseudID(username)
-    local pseud_id, err = parsePage(T("%1/users/%2/pseuds/%2/edit", Config:getAO3Domain(), username),
+    local pseud_id, err = parsePage(ao3URL(T("/users/%1/pseuds/%1/edit", username)),
         "Failed to fetch account pseud ID.", AO3WebParser.parseAccountPseudID,
         { not_found = T("Pseud edit page for '%1' not found.", username) })
     if pseud_id == false then
@@ -349,7 +382,7 @@ function AO3DownloaderClient:searchForUsers(search_query, page_no)
         return nil, "User search query cannot be empty"
     end
 
-    local url = HTTPQueryHandler.withQuery(Config:getAO3Domain() .. "/people/search", {
+    local url = ao3URL("/people/search", {
         ["people_search[query]"] = search_query,
         page = page_no or 1,
     })
@@ -362,7 +395,7 @@ function AO3DownloaderClient:searchForCollections(search_query)
         return nil, "Collection search query cannot be empty"
     end
 
-    local url = HTTPQueryHandler.withQuery(Config:getAO3Domain() .. "/autocomplete/collection_title", { term = search_query })
+    local url = ao3URL("/autocomplete/collection_title", { term = search_query })
     return getJSON(url, "HTTP collection search request failed.")
 end
 
@@ -374,7 +407,7 @@ function AO3DownloaderClient:kudosWork(work_id)
     end
 
     local result
-    result, err = postAction(Config:getAO3Domain() .. "/kudos.js", {
+    result, err = postAction(ao3URL("/kudos.js"), {
         ["authenticity_token"] = session.token,
         ["kudo[commentable_id]"] = tostring(work_id),
         ["kudo[commentable_type]"] = "Work",
@@ -403,9 +436,8 @@ function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id)
         return nil, err
     end
 
-    local comment_url = Config:getAO3Domain()
-        .. ((chapter_id and ("/chapters/" .. chapter_id)) or ("/works/" .. work_id))
-        .. "/comments"
+    local comment_url = chapter_id and ao3URL(T("/chapters/%1/comments", chapter_id))
+        or ao3URL(T("/works/%1/comments", work_id))
 
     local root
     root, err = getPage(comment_url, "Failed to fetch comment form.", { cookies = { ["view_adult"] = "true" } })
@@ -442,7 +474,7 @@ function AO3DownloaderClient:markForLaterWork(work_id, later_or_read)
         return nil, err
     end
 
-    local url = T("%1/works/%2/%3", Config:getAO3Domain(), work_id, later_or_read and "mark_as_read" or "mark_for_later")
+    local url = ao3URL(T("/works/%1/%2", work_id, later_or_read and "mark_as_read" or "mark_for_later"))
     local result
     result, err = postAction(url, {
         ["authenticity_token"] = session.token,
@@ -451,7 +483,6 @@ function AO3DownloaderClient:markForLaterWork(work_id, later_or_read)
     return result and true, err
 end
 
--- Subscribes, or unsubscribes when subscription_id is given; returns { subscription_id } (nil once unsubscribed).
 function AO3DownloaderClient:setWorkSubscription(work_id, subscription_id)
     logger.dbg("AO3Downloader.koplugin: Setting subscription. Work ID: " .. tostring(work_id))
     local session, err = requireLoginToken("subscribe")
@@ -459,7 +490,7 @@ function AO3DownloaderClient:setWorkSubscription(work_id, subscription_id)
         return nil, err
     end
 
-    local url = T("%1/users/%2/subscriptions", Config:getAO3Domain(), session.username)
+    local url = ao3URL(T("/users/%1/subscriptions", session.username))
     local form = {
         ["authenticity_token"] = session.token,
         ["subscription[subscribable_id]"] = tostring(work_id),
@@ -480,7 +511,6 @@ function AO3DownloaderClient:setWorkSubscription(work_id, subscription_id)
     return { subscription_id = decoded and tostring(decoded.item_id) or nil }
 end
 
--- Returns { bookmark_id, data }, or {} when the user hasn't bookmarked the work.
 function AO3DownloaderClient:getUsersWorkBookmark(work_id)
     logger.dbg("AO3Downloader.koplugin: Fetching bookmark for work. Work ID: " .. tostring(work_id))
     local session, err = requireLogin("fetch bookmarks")
@@ -489,7 +519,7 @@ function AO3DownloaderClient:getUsersWorkBookmark(work_id)
     end
 
     local work_root
-    work_root, err = getPage(T("%1/works/%2/bookmarks", Config:getAO3Domain(), work_id), "Failed to fetch bookmark.")
+    work_root, err = getPage(ao3URL(T("/works/%1/bookmarks", work_id)), "Failed to fetch bookmark.")
     if not work_root then
         return nil, err
     end
@@ -504,14 +534,13 @@ function AO3DownloaderClient:getUsersWorkBookmark(work_id)
 
     local href = trigger.attributes["href"]
     local data
-    data, err = parsePage(Config:getAO3Domain() .. href, "Failed to fetch bookmark form.", AO3WebParser.parseUsersWorkBookmark)
+    data, err = parsePage(ao3URL(href), "Failed to fetch bookmark form.", AO3WebParser.parseUsersWorkBookmark)
     if not data then
         return nil, err
     end
     return { bookmark_id = href:match("/bookmarks/(%d+)/edit"), data = data }
 end
 
--- Creates the bookmark, or updates it when bookmark_id is given; returns { bookmark_id }.
 function AO3DownloaderClient:updateBookmark(work_id, bookmark_id, notes, tags, collections, private, rec)
     logger.dbg("AO3Downloader.koplugin: Updating bookmark. Work ID: " .. tostring(work_id))
     local session, err = requireLoginToken("edit bookmarks")
@@ -530,11 +559,11 @@ function AO3DownloaderClient:updateBookmark(work_id, bookmark_id, notes, tags, c
     }
 
     if bookmark_id then
-        url = T("%1/bookmarks/%2", Config:getAO3Domain(), bookmark_id)
+        url = ao3URL(T("/bookmarks/%1", bookmark_id))
         form["_method"] = "put"
         form["commit"] = "Update"
     else
-        url = T("%1/works/%2/bookmarks", Config:getAO3Domain(), work_id)
+        url = ao3URL(T("/works/%1/bookmarks", work_id))
         form["commit"] = "Create"
         local pseud_id
         pseud_id, err = self:getAccountPseudID(session.username)
@@ -567,7 +596,7 @@ function AO3DownloaderClient:deleteBookmark(bookmark_id)
     end
 
     local result
-    result, err = postAction(T("%1/bookmarks/%2", Config:getAO3Domain(), bookmark_id), {
+    result, err = postAction(ao3URL(T("/bookmarks/%1", bookmark_id)), {
         ["authenticity_token"] = session.token,
         ["_method"] = "delete",
     }, { 302 }, "Failed to delete bookmark.", { headers = { ["X-CSRF-Token"] = session.token } })

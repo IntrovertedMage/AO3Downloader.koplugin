@@ -6,6 +6,7 @@ local Config = require("fanfic_config")
 local https = require("ssl.https") -- Use luasec for HTTPS requests
 local ltn12 = require("ltn12")
 local Cancellable = require("cancellable")
+local URL = require("url")
 
 local HTTPQueryHandler = {}
 
@@ -97,13 +98,11 @@ local DEFAULT_HEADERS = {
     ["DNT"] = "1", -- Do Not Track
 }
 
--- Sent instead of the HTML Accept when opts.json is set.
 local JSON_HEADERS = {
     ["Accept"] = "application/json, text/javascript, */*; q=0.01",
     ["X-Requested-With"] = "XMLHttpRequest",
 }
 
--- DEFAULT_HEADERS, then JSON_HEADERS if opts.json, then extra, then opts.headers; later keys win.
 local function defaultHeaders(opts, extra)
     local headers = {}
     for _, source in ipairs({ DEFAULT_HEADERS, opts.json and JSON_HEADERS or {}, extra or {}, opts.headers or {} }) do
@@ -112,29 +111,6 @@ local function defaultHeaders(opts, extra)
         end
     end
     return headers
-end
-
-function HTTPQueryHandler.encode(str)
-    return (tostring(str):gsub("[^%w%-%.%_%~]", function(c)
-        return string.format("%%%02X", string.byte(c))
-    end))
-end
-
-local function encodeParams(fields)
-    local encode = HTTPQueryHandler.encode
-    local parts = {}
-    for key, value in pairs(fields) do
-        for _, item in ipairs(type(value) == "table" and value or { value }) do
-            if item ~= false then
-                table.insert(parts, encode(key) .. "=" .. encode(item))
-            end
-        end
-    end
-    return table.concat(parts, "&")
-end
-
-function HTTPQueryHandler.withQuery(url, fields)
-    return url .. (url:find("?", 1, true) and "&" or "?") .. encodeParams(fields)
 end
 
 local MAX_ATTEMPTS = 3
@@ -247,7 +223,7 @@ function HTTPQueryHandler.postForm(url, fields, opts)
         url = url,
         method = "POST",
         headers = defaultHeaders(opts, { ["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8" }),
-        body = encodeParams(fields),
+        body = URL.encodeParams(fields),
         cookies = opts.cookies,
     })
 end

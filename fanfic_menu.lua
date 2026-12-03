@@ -4,6 +4,8 @@ local Cancellable = require("cancellable")
 local UIResult = require("ui_result")
 local AO3WebParser = require("ao3_parser")
 local AO3DownloaderClient = require("AO3_downloader_client")
+local FanficActions = require("fanfic_actions")
+local MenuStack = require("menu_stack")
 local FanficSearch = require("fanfic_search")
 local Config = require("fanfic_config")
 local UIManager = require("ui/uimanager")
@@ -21,7 +23,6 @@ local DownloadedFanfics = require("downloaded_fanfics")
 local contains = require("util").arrayContains
 
 local FanficMenuWidget = Menu:extend({
-    fanfic = nil,
     is_popout = false,
     is_borderless = true,
     paths = nil,
@@ -65,14 +66,13 @@ function FanficMenuWidget:updateMenuBack(backAmount, newTitle, newItems, newSubt
 end
 
 function FanficMenuWidget:onClose()
-    self.Fanfic.menu_stack[self] = nil
+    MenuStack.untrack(self)
     return Menu.onClose(self)
 end
 
 local FanficMenu = {}
 
-function FanficMenu:show(fanfic)
-    self.fanfic = fanfic
+function FanficMenu:show()
     self.menuWidget = FanficMenuWidget:new({
         title = _("AO3 downloader"),
         item_table = {
@@ -101,10 +101,9 @@ function FanficMenu:show(fanfic)
                 end,
             },
         },
-        Fanfic = self.fanfic,
     })
 
-    self.fanfic.menu_stack[self.menuWidget] = true
+    MenuStack.track(self.menuWidget)
 
     return self.menuWidget
 end
@@ -127,7 +126,7 @@ function FanficMenu:refreshAccountManagementMenu()
         table.insert(menu_items, {
             text = "View your AO3 profile",
             callback = function()
-                self.fanfic:showUserInfo(self.username, self.username)
+                FanficActions.showUser(self.username, self.username)
             end,
         })
         table.insert(menu_items, {
@@ -228,7 +227,7 @@ function FanficMenu:onSearchFanficMenu()
         {
             text = _("Search using Filter search"), -- New menu item
             callback = function()
-                CustomFilterMenu:show(self.menuWidget, self.fanfic)
+                CustomFilterMenu:show(self.menuWidget)
             end,
         },
         {
@@ -261,7 +260,7 @@ end
 
 function FanficMenu:onShowFanficSearch()
     FanficSearch:show(function(fanficId)
-        self.fanfic:DownloadFanfic(fanficId)
+        FanficActions.downloadWork(fanficId)
     end)
 end
 
@@ -445,7 +444,7 @@ function FanficMenu:onBrowseByTag(selectedTag)
         table.insert(menu_items, {
             text = option.text,
             callback = function()
-                self.fanfic:browse(_("Downloading works data…"), function(page)
+                FanficActions.browse(_("Downloading works data…"), function(page)
                     return AO3DownloaderClient:searchByTag(selectedTag, option.value, page)
                 end)
             end,
@@ -456,7 +455,7 @@ function FanficMenu:onBrowseByTag(selectedTag)
 end
 
 function FanficMenu:onViewDownloadedFanfics()
-    DownloadedFanficsMenu:show(self.fanfic.ui, self.menuWidget, self.fanfic)
+    DownloadedFanficsMenu:show(self.menuWidget)
 end
 
 function FanficMenu:onSelectUserSearch()
@@ -489,7 +488,7 @@ function FanficMenu:onSelectUserSearch()
                                     text = _("View user profile"),
                                     callback = function()
                                         local username, pseud = AO3WebParser.parseAuthorName(user)
-                                        self.fanfic:showUserInfo(username, pseud)
+                                        FanficActions.showUser(username, pseud)
                                         UIManager:close(dialog)
                                     end,
                                 },
@@ -560,7 +559,7 @@ function FanficMenu:onSearchUser()
                                                     {
                                                         text = _("View user profile"),
                                                         callback = function()
-                                                            self.fanfic:showUserInfo(user.username, user.pseud)
+                                                            FanficActions.showUser(user.username, user.pseud)
                                                             UIManager:close(dialog)
                                                         end,
                                                     },
@@ -605,7 +604,7 @@ function FanficMenu:onSearchUser()
 end
 
 function FanficMenu:onSelectAccountHistory(marked_for_later)
-    self.fanfic:browse(_("Downloading works data…"), function(page)
+    FanficActions.browse(_("Downloading works data…"), function(page)
         return AO3DownloaderClient:getWorksFromAccountHistory(marked_for_later, page)
     end)
 end
@@ -634,7 +633,7 @@ function FanficMenu:onOpenSettings()
 
 
         for _, fanfic_item in pairs(history) do
-            local filename = self.fanfic.GenerateFileName(fanfic_item)
+            local filename = FanficActions.generateFileName(fanfic_item)
             local correct_path = Config:readSetting("fanfic_folder_path") .. "/" .. filename .. ".epub"
             DownloadedFanfics.changePath(fanfic_item.id, correct_path, true)
         end

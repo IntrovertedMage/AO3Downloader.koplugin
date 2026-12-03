@@ -1,6 +1,5 @@
--- Network actions under a Cancel dialog. Started from a tap, run/wrap return
--- before the action ends; started inside a running action, they just run fn
--- under that action's dialog and return its results.
+-- Network actions under a Cancel dialog, one at a time. run/wrap return before the action ends,
+-- so an action reports its outcome through callbacks, not return values.
 local ButtonDialog = require("ui/widget/buttondialog")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
@@ -12,10 +11,9 @@ local Cancellable = {
 
 local widget -- dialog of the running action, if any
 
--- Runs fn as a network action under a Cancel dialog
 function Cancellable.run(text, fn)
     if widget then
-        return fn()
+        error("AO3Downloader.koplugin: action started inside a running action", 2)
     end
     local NetworkMgr = require("ui/network/manager")
     if not NetworkMgr:isConnected() then
@@ -63,8 +61,8 @@ end
 function Cancellable.wrap(text, fn)
     return function(...)
         local args, n = { ... }, select("#", ...)
-        return Cancellable.run(text, function()
-            return fn(unpack(args, 1, n))
+        Cancellable.run(text, function()
+            fn(unpack(args, 1, n))
         end)
     end
 end

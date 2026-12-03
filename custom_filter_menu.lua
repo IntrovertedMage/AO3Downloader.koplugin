@@ -8,6 +8,7 @@ local _ = require("gettext")
 local Cancellable = require("cancellable")
 local UIResult = require("ui_result")
 local AO3DownloaderClient = require("AO3_downloader_client")
+local FanficActions = require("fanfic_actions")
 
 local util = require("util")
 local contains = util.arrayContains
@@ -41,7 +42,6 @@ local function deepcopy(orig, copies)
     return copy
 end
 
--- Asks for a tag query, searches category, and passes non-empty results to onResults.
 local function promptTagSearch(title, category, onResults)
     local inputDialog
     inputDialog = InputDialog:new({
@@ -406,9 +406,8 @@ function CustomFilterMenu:singleTagSearchSelection(title, tagSearchResults, sett
     self.menuWidget:GoDownInMenu(title, menu_items)
 end
 
-function CustomFilterMenu:show(menuWidget, fanfic)
+function CustomFilterMenu:show(menuWidget)
     self.menuWidget = menuWidget
-    self.fanfic = fanfic
 
     self.menuWidget:GoDownInMenu("Select filter", self:refreshMainMenu())
 end
@@ -485,8 +484,6 @@ function CustomFilterMenu:refreshMainMenu()
     return menuOptions
 end
 
--- The crafter menu is identical in create and edit mode apart from the save
--- actions, so both modes share this builder.
 function CustomFilterMenu:crafterMenuOptions(save_actions)
     local options = {
         {
@@ -1302,45 +1299,9 @@ function CustomFilterMenu:executeSearch()
         }))
         return
     end
-    local parameters = {
-        ["work_search[complete]"] = self.filter.completion_status or nil,
-        ["work_search[crossover]"] = self.filter.crossovers or nil,
-        ["work_search[single_chapter]"] = self.filter.single_chapter or nil,
-        ["work_search[word_count]"] = self.filter.word_count or nil,
-        ["work_search[language_id]"] = self.filter.language_id or nil,
-        ["work_search[date_from]"] = self.filter.date_from or nil,
-        ["work_search[date_to]"] = self.filter.date_to or nil,
-        ["work_search[fandom_names]"] = self.filter.fandom_names and table.concat(self.filter.fandom_names, ",")
-            or nil,
-        ["work_search[rating_ids]"] = self.filter.rating or nil,
-        ["work_search[archive_warning_ids][]"] = self.filter.warnings or nil,
-        ["exclude_work_search[archive_warning_ids][]"] = self.filter.exclude_warnings or nil,
-        ["work_search[category_ids][]"] = self.filter.categories or nil,
-        ["exclude_work_search[category_ids][]"] = self.filter.exclude_categories or nil,
-        ["work_search[character_names]"] = self.filter.characters and table.concat(self.filter.characters, ",")
-            or nil,
-        ["work_search[relationship_names]"] = self.filter.relationships
-            and table.concat(self.filter.relationships, ",")
-            or nil,
-        ["work_search[freeform_names]"] = self.filter.additional_tags
-            and table.concat(self.filter.additional_tags, ",")
-            or nil,
-        ["work_search[hits]"] = self.filter.hits or nil,
-        ["work_search[kudos_count]"] = self.filter.kudos or nil,
-        ["work_search[comments_count]"] = self.filter.comments or nil,
-        ["work_search[bookmarks_count]"] = self.filter.bookmarks or nil,
-        ["work_search[sort_column]"] = self.filter.sort_by or nil,
-        ["work_search[sort_direction]"] = self.filter.sort_direction or nil,
-        ["tag_id"] = self.filter.main_tag or nil,
-        ["work_search[excluded_tag_names]"] = table.concat({
-            self.filter.exclude_fandom_names and table.concat(self.filter.exclude_fandom_names, ",") or "",
-            self.filter.exclude_characters and table.concat(self.filter.exclude_characters, ",") or "",
-            self.filter.exclude_relationships and table.concat(self.filter.exclude_relationships, ",") or "",
-            self.filter.exclude_additional_tags and table.concat(self.filter.exclude_additional_tags, ",") or "",
-        }, ","),
-    }
-    self.fanfic:browse(_("Searching with custom filter…"), function(page)
-        return AO3DownloaderClient:searchByParameters(parameters, page)
+    local filter = deepcopy(self.filter) -- later pages must not pick up edits made meanwhile
+    FanficActions.browse(_("Searching with custom filter…"), function(page)
+        return AO3DownloaderClient:searchByFilter(filter, page)
     end)
 end
 

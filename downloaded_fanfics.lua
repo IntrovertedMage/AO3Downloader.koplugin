@@ -50,7 +50,6 @@ local function normalizeField(field)
     return items
 end
 
--- Normalizes a fanfic record's fields to the shapes the rest of the code expects.
 local function normalizeFanfic(fanfic)
     fanfic.id = tostring(fanfic.id)
     fanfic.fandoms = normalizeField(fanfic.fandoms)
@@ -59,7 +58,6 @@ local function normalizeFanfic(fanfic)
     fanfic.tags = normalizeField(fanfic.tags)
 end
 
--- Metadata fields copied from a fresh work page onto a downloaded work's record.
 local METADATA_FIELDS = {
     "title", "author", "chapters", "summary", "fandoms", "tags", "relationships",
     "characters", "warnings", "hits", "kudos", "bookmarks", "comments", "rating",
@@ -186,8 +184,6 @@ function DownloadedFanfics.update(fanfic, notSave)
     DownloadedFanfics.save()
 end
 
--- Refreshes fanfic's record from freshly downloaded work metadata and saves it.
--- Nil metadata fields keep the stored value; read progress carries over.
 function DownloadedFanfics.storeDownload(fanfic, metadata)
     -- a whole-work read flag is stale once per-chapter data exists
     if #metadata.chapterData > 0 then
