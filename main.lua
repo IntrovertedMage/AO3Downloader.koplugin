@@ -49,14 +49,12 @@ function Fanfic:onDispatcherRegisterActions()
         category = "none",
         event = "OpenAO3FanficReader",
         title = _("AO3 Downloader: open fanfic"),
-        general = true,
     })
     
     Dispatcher:registerAction("AO3Downloader_ShowFanficBrowser", {
         category = "none",
         event = "OpenAO3FanficBrowser",
         title = _("AO3 Downloader: open fanfic details"),
-        general = true,
     })
 
 end
