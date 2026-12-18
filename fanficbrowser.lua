@@ -280,7 +280,7 @@ function FanficCardPage:showPickerDialog(category, values, callback)
 
     for _, value in ipairs(values) do
         table.insert(buttons, {{
-            text = value,
+            text = (category == "Series" and value.title or value),
             callback = function()
                 UIManager:close(self._picker_dialog)
                 callback(value)
