@@ -780,6 +780,7 @@ function FanficCardPage:onTitleTap(fanfic)
                         UIManager:close(dialog)
                         UIManager:scheduleIn(1, function()
                             AO3Manager:UpdateFanfic(downloaded)
+                            self:_populateItems(true)
                         end)
                         UIManager:show(InfoMessage:new {
                             text = _("Downloading work may take some time."),
@@ -821,6 +822,7 @@ function FanficCardPage:onTitleTap(fanfic)
                                             callback = function()
                                                 UIManager:close(warningDialog)
                                                 AO3Manager:DownloadFanfic(fanfic.id)
+                                                self:_populateItems(true)
                                             end,
                                         },
                                     },
