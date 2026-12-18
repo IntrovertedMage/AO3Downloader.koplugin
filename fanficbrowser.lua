@@ -268,6 +268,11 @@ function FanficCardPage:showPickerDialog(category, values, callback)
         end
     end
 
+    if #values == 1 then
+        callback(values[1])
+        return
+    end
+
     -- close is at the top so it is easy to use when there is so many values it goes off the screen
     local buttons = {
         { {
