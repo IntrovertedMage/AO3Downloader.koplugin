@@ -7,6 +7,7 @@ local Config = require("fanfic_config")
 local util = require("util")
 local https = require("ssl.https") -- Use luasec for HTTPS requests
 local htmlparser = require("htmlparser")
+local AO3HtmlToEpub = require("ao3_html_to_epub")
 htmlparser_looplimit = 1000000000
 
 local function getAO3URL()
@@ -440,6 +441,49 @@ function AO3DownloaderClient:downloadEpub(download_link, filepath)
         return {
             success = false,
             error = T("Failed to download EPUB. Status: %1", request_result.status or "unknown error"),
+        }
+    end
+
+    return {
+        success = true,
+        filepath = filepath,
+    }
+end
+
+function AO3DownloaderClient:downloadHtmlAsEpub(download_link, filepath, work_metadata)
+    logger.dbg("AO3Downloader.koplugin: Downloading HTML for EPUB conversion from link: " .. tostring(download_link) .. " to filepath: " .. tostring(filepath))
+    if not download_link or not download_link:match("^https?://") then
+        return {
+            success = false,
+            error_message = T("Invalid or missing URL for HTML download: %1", tostring(download_link)),
+        }
+    end
+
+    local response_body = {}
+    local headers = HTTPQueryHandler:get_default_headers()
+    headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+    local request = {
+        url = download_link,
+        headers = headers,
+        sink = ltn12.sink.table(response_body),
+    }
+
+    local request_result = HTTPQueryHandler:performHTTPRequest(request)
+
+    if not request_result.success then
+        return {
+            success = false,
+            error_message = T("Failed to download HTML. Status: %1", request_result.status or "unknown error"),
+        }
+    end
+
+    local html_content = table.concat(response_body)
+    local ok, conv_err = AO3HtmlToEpub:convert(html_content, filepath, work_metadata)
+    if not ok then
+        return {
+            success = false,
+            error_message = T("Failed to convert HTML to EPUB: %1", tostring(conv_err)),
         }
     end
 
@@ -2548,12 +2592,15 @@ function AO3WebParser:parseWorkPage(root)
     local bookmarkRecElement = root:select("#bookmark_rec")[1]
     bookmarkContent.rec = bookmarkRecElement and bookmarkRecElement.attributes and bookmarkRecElement.attributes.checked=="checked" or false
 
-    -- Extract EPUB link
+    -- Extract EPUB and HTML download links
     local epub_link = nil
+    local html_link = nil
     for _, e in ipairs(epubElement) do
-        if encodeHelper:parseToCodepoints(e:getcontent()):lower() == "epub" then
+        local label = encodeHelper:parseToCodepoints(e:getcontent()):lower():gsub("^%s+", ""):gsub("%s+$", "")
+        if label == "epub" then
             epub_link = getAO3URL() .. e.attributes.href
-            break
+        elseif label == "html" then
+            html_link = getAO3URL() .. e.attributes.href
         end
     end
 
@@ -2590,6 +2637,7 @@ function AO3WebParser:parseWorkPage(root)
         chapters = chapters,
         language = language,
         epub_link = epub_link or nil,
+        html_link = html_link or nil,
         hits = hits,
         kudos = kudos,
         comments = comments,

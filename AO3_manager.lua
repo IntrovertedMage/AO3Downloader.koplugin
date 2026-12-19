@@ -45,11 +45,12 @@ function AO3Manager:DownloadFanfic(id)
         return
     end
 
-    -- Extract the EPUB link from the metadata
-    local url = request_result.work_metadata.epub_link
-    if not url then
+    -- Prefer HTML download (converted locally to EPUB), fallback to direct EPUB link
+    local html_url = request_result.work_metadata.html_link
+    local epub_url = request_result.work_metadata.epub_link
+    if not html_url and not epub_url then
         UIManager:show(InfoMessage:new{
-            text = _("Error: EPUB link not found for this work")
+            text = _("Error: HTML/EPUB download link not found for this work")
         })
         return
     end
@@ -57,11 +58,17 @@ function AO3Manager:DownloadFanfic(id)
     os.execute("sleep " .. math.random(1, 3))
 
     local filename = self:generateFileName(request_result.work_metadata)
-    -- Download the EPUB file
-    local download_request_result = AO3DownloaderClient:downloadEpub(url, Config:readSetting("fanfic_folder_path") .. "/" .. filename .. ".epub")
+    local dest_path = Config:readSetting("fanfic_folder_path") .. "/" .. filename .. ".epub"
+    request_result.work_metadata.id = id
+    local download_request_result
+    if html_url then
+        download_request_result = AO3DownloaderClient:downloadHtmlAsEpub(html_url, dest_path, request_result.work_metadata)
+    else
+        download_request_result = AO3DownloaderClient:downloadEpub(epub_url, dest_path)
+    end
     if not download_request_result.success then
         UIManager:show(InfoMessage:new{
-            text = _("Error: failed to download and write EPUB, " .. (download_request_result.error_message or ""))
+            text = _("Error: failed to download and write EPUB, " .. (download_request_result.error_message or download_request_result.error or ""))
         })
         return
     end
@@ -141,22 +148,29 @@ function AO3Manager:UpdateFanfic(fanfic, metadataOnly)
     end
 
     if not metadataOnly then
-        -- Extract the EPUB link from the metadata
-        local url = request_result.work_metadata.epub_link
-        if not url then
+        -- Prefer HTML download (converted locally to EPUB), fallback to direct EPUB link
+        local html_url = request_result.work_metadata.html_link
+        local epub_url = request_result.work_metadata.epub_link
+        if not html_url and not epub_url then
             UIManager:show(InfoMessage:new {
-                text = _("Error: EPUB link not found for this work")
+                text = _("Error: HTML/EPUB download link not found for this work")
             })
             return
         end
 
         os.execute("sleep " .. math.random(2, 5)) -- Random delay between 2-5 seconds
 
-        -- Re-download the EPUB file
-        local download_request_result = AO3DownloaderClient:downloadEpub(url, fanfic.path)
+        -- Re-download and regenerate the EPUB file
+        request_result.work_metadata.id = fanfic.id
+        local download_request_result
+        if html_url then
+            download_request_result = AO3DownloaderClient:downloadHtmlAsEpub(html_url, fanfic.path, request_result.work_metadata)
+        else
+            download_request_result = AO3DownloaderClient:downloadEpub(epub_url, fanfic.path)
+        end
         if not download_request_result.success then
             UIManager:show(InfoMessage:new {
-                text = "Error: failed to download and write updated EPUB"
+                text = "Error: failed to download and write updated EPUB: " .. (download_request_result.error_message or download_request_result.error or "")
             })
             return
         end
