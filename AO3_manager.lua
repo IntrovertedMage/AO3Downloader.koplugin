@@ -8,10 +8,10 @@ local InfoMessage = require("ui/widget/infomessage")
 local ConfirmBox = require("ui/widget/confirmbox")
 local BD = require("ui/bidi")
 local DownloadedFanfics = require("downloaded_fanfics")
-local FanficReader = require("fanfic_reader")
 local Config = require("fanfic_config")
 local AO3DownloaderClient = require("AO3_downloader_client")
 local util = require("util")
+local Event = require("ui/event")
 
 local AO3Manager = {}
 
@@ -115,11 +115,10 @@ function AO3Manager:DownloadFanfic(id)
         ok_text = _("Read now"),
         ok_callback = function()
 
-            FanficReader:show({
-                fanfic_path = fanfic.path,
-                current_fanfic = fanfic,
+            UIManager:broadcastEvent(Event:new("OpenAO3FanficReader", {
+                fanfic = fanfic,
                 chapter_opening_at = nil,
-            })
+            }))
 
         end,
     })
@@ -567,43 +566,90 @@ function AO3Manager:getWorksFromSeries(series_id)
 end
 
 function AO3Manager:getWorksFromCollection(collection_id)
+    local filter = {
+        type = "works",
+        collection_id = collection_id
+    }
+
+    local status, searchResult = AO3Manager:executeSearch(filter)
+
+    return status, searchResult
+end
+
+function AO3Manager:toggleWorkMarkedForLater(fanfic)
     if not NetworkMgr:isConnected() then
         NetworkMgr:runWhenConnected()
-        return false, {}
-    end
-    local status, searchResult = AO3DownloaderClient:getWorksFromCollection(collection_id)
-    if not status then
-        UIManager:show(InfoMessage:new{
-            text = "Error: Failed to fetch works from collection: " .. (searchResult.error or "Unknown error"),
-        })
-        return false
+        return
     end
 
-    local currentpage = 1
+    local request_result = AO3DownloaderClient:markForLaterWork(fanfic.id, fanfic.markedForLater)
 
-    searchResult.fetchNextPage = function()
-        currentpage = currentpage + 1
-        local status, searchResult = AO3DownloaderClient:getWorksFromCollection(collection_id, currentpage)
-        if not status then
-            currentpage = currentpage - 1
-            UIManager:show(InfoMessage:new{
-                text = "Error: Failed to fetch works from collection: " .. (searchResult.error or "Unknown error"),
-            })
-            return {}
+    fanfic.markedForLater = not fanfic.markedForLater
+    if DownloadedFanfics.checkIfStored(fanfic.id) then
+        DownloadedFanfics.update(fanfic, false)
+    end
+
+    if request_result.success then
+        UIManager:show(InfoMessage:new({
+            text = fanfic.markedForLater and "Fanfic Marked for Later" or
+                "Fanfic Marked as Read",
+        }))
+    else
+        UIManager:show(InfoMessage:new({
+            text = "Error: " .. request_result.error,
+        }))
+    end
+end
+
+function AO3Manager:toggleWorkSubscription(fanfic)
+
+    if not NetworkMgr:isConnected() then
+        NetworkMgr:runWhenConnected()
+        return
+    end
+
+    local request_result = AO3DownloaderClient:setWorkSubscription(fanfic.id,
+        fanfic.subscriptionID)
+    if request_result.success then
+        if request_result.subscription_id then
+            fanfic.subscriptionID = request_result.subscription_id
+        else
+            fanfic.subscriptionID = false
         end
-
-        -- no more works to fetch
-        if #searchResult.works == 0 then
-            currentpage = currentpage - 1
-            return {}
+        if DownloadedFanfics.checkIfStored(fanfic.id) then
+            DownloadedFanfics.update(fanfic, false)
         end
-
-        return  searchResult.works
-
+        UIManager:show(InfoMessage:new({
+            text = fanfic.subscriptionID and "Subscribed to Fanfic" or
+            "Unsubscribed from Fanfic",
+        }))
+    else
+        UIManager:show(InfoMessage:new({
+            text = "Error: " .. request_result.error .. (fanfic.subscriptionID or ""),
+        }))
     end
 
-    return true, searchResult
+end
 
+function AO3Manager:giveKudosToWork(fanfic_id)
+
+    if not NetworkMgr:isConnected() then
+        NetworkMgr:runWhenConnected()
+        return
+    end
+
+    local request_result = AO3DownloaderClient:kudosWork(fanfic_id)
+
+    if request_result.success then
+        UIManager:show(InfoMessage:new({
+            text = "Thank you for leaving kudos!",
+        }))
+        return
+    end
+
+    UIManager:show(InfoMessage:new({
+        text = "Error: " .. request_result.error,
+    }))
 end
 
 function AO3Manager:searchForTags(query, type)
