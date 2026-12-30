@@ -1,3 +1,4 @@
+local Cancellable = require("cancellable")
 local _ = require("gettext")
 local FanficSearch = require("fanfic_search")
 local FanficBrowser = require("fanficbrowser")
@@ -92,25 +93,25 @@ function FanficMenu:refreshAccountManagementMenu()
         })
         table.insert(menu_items, {
             text = "Log out",
-            callback = function()
+            callback = Cancellable.wrap(_("Logging out…"), function()
                 self.logged_in = not AO3Manager:logoutOfAO3()
                 self.menuWidget.item_table = self:refreshAccountManagementMenu()
                 self.menuWidget:updateItems()
-            end,
+            end),
         })
     end
 
     return menu_items
 end
 
-function FanficMenu:onAccountManagementMenu()
+FanficMenu.onAccountManagementMenu = Cancellable.wrap(_("Checking login status…"), function(self)
     local success
     success, self.logged_in, self.username = AO3Manager:checkLoggedIn()
 
     if success then
         self.menuWidget:GoDownInMenu("Account management", self:refreshAccountManagementMenu())
     end
-end
+end)
 
 function FanficMenu:enterUserDetails()
     self.login_dialog = MultiInputDialog:new({
@@ -138,14 +139,14 @@ function FanficMenu:enterUserDetails()
                 },
                 {
                     text = "Login",
-                    callback = function()
+                    callback = Cancellable.wrap(_("Logging in…"), function()
                         local myfields = self.login_dialog:getFields()
                         UIManager:close(self.login_dialog)
                         self.logged_in = AO3Manager:loginToAO3(myfields[1], myfields[2])
                         self.username = myfields[1]
                         self.menuWidget.item_table = self:refreshAccountManagementMenu()
                         self.menuWidget:updateItems()
-                    end,
+                    end),
                 },
             },
         },
@@ -389,7 +390,7 @@ function FanficMenu:onSearchTag(category)
                             end
                             return menu_items
                         end
-                        UIManager:scheduleIn(1, function()
+                        Cancellable.run(_("Searching tags…"), function()
                             local success
                             success, tags = AO3Manager:searchForTags(query, category)
 
@@ -404,10 +405,6 @@ function FanficMenu:onSearchTag(category)
 
                             self.menuWidget:GoDownInMenu(T('"%1" %2 query results', query, category), refreshMenu())
                         end)
-                        UIManager:show(InfoMessage:new({
-                            text = T("Downloading %1 info may take some time…", category),
-                            timeout = 1,
-                        }))
                     end,
                 },
             },
@@ -438,7 +435,7 @@ function FanficMenu:onBrowseByTag(selectedTag)
         table.insert(menu_items, {
             text = option.text,
             callback = function()
-                UIManager:scheduleIn(1, function()
+                Cancellable.run(_("Loading works…"), function()
                     local status, searchResult = AO3Manager:fetchFanficsByTag(selectedTag, option.value)
                     if not status then
                         return
@@ -446,10 +443,6 @@ function FanficMenu:onBrowseByTag(selectedTag)
 
                     FanficBrowser:show(searchResult)
                 end)
-                UIManager:show(InfoMessage:new({
-                    text = _("Downloading works data may take some time…"),
-                    timeout = 1,
-                }))
             end,
         })
     end
@@ -552,7 +545,7 @@ function FanficMenu:onSearchUser()
                 {
                     text = _("Search"),
                     is_enter_default = true,
-                    callback = function()
+                    callback = Cancellable.wrap(_("Searching users…"), function()
                         local user_query = search_dialog:getInputText()
                         UIManager:close(search_dialog)
                         local success, users, next_page = AO3Manager:searchForUsers(user_query)
@@ -606,7 +599,7 @@ function FanficMenu:onSearchUser()
                             return menu_items
                         end
                         self.menuWidget:GoDownInMenu(T('"%1" user search results', user_query), generateMenuItems())
-                    end,
+                    end),
                 },
             }
         }
@@ -616,20 +609,14 @@ function FanficMenu:onSearchUser()
     search_dialog:onShowKeyboard()
 end
 
-function FanficMenu:onSelectAccountHistory(marked_for_later)
-    UIManager:scheduleIn(1, function()
-        local status, searchResult = AO3Manager:getWorksFromAccountHistory(marked_for_later)
-        if not status then
-            return
-        end
+FanficMenu.onSelectAccountHistory = Cancellable.wrap(_("Loading account history…"), function(self, marked_for_later)
+    local status, searchResult = AO3Manager:getWorksFromAccountHistory(marked_for_later)
+    if not status then
+        return
+    end
 
-        FanficBrowser:show(searchResult)
-    end)
-    UIManager:show(InfoMessage:new({
-        text = _("Downloading works data may take some time…"),
-        timeout = 1,
-    }))
-end
+    FanficBrowser:show(searchResult)
+end)
 
 function FanficMenu:onOpenSettings()
     local function checkTemplateHasID(template)

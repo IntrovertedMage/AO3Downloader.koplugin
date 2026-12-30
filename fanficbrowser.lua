@@ -1,3 +1,4 @@
+local Cancellable = require("cancellable")
 local ButtonDialog = require("ui/widget/buttondialog")
 local UIManager = require("ui/uimanager")
 local DownloadedFanfics = require("downloaded_fanfics")
@@ -32,6 +33,7 @@ local Blitbuffer = require("ffi/blitbuffer")
 local FanficReader = require("fanfic_reader")
 
 local FanficBrowser = {}
+local icons_path = require("FanficPaths").getPluginDirectory() .. "/icons/"
 
 -- Split a comma-separated string into a table, or return the table as-is.
 -- Needed because AO3 API sometimes returns strings instead of arrays.
@@ -95,42 +97,28 @@ local function showAuthorInfoCallback(author)
         pseud = string.match(author, "^(.-)%s*%(")
     end
     
-    UIManager:scheduleIn(1, function()
-        AO3Manager:showUserInfo(username, pseud)
-    end)
-    UIManager:show(InfoMessage:new{
-        text = _("Opening Author: " .. author),
-        timeout = 1,
-    })
+    AO3Manager:showUserInfo(username, pseud)
 end
 
 local function searchByTagCallback(tag)
     -- Search by tag from the card view. Uses "revised_at" (date updated)
     -- as the default sort because it matches AO3's default tag page order.
-    UIManager:scheduleIn(1, function()
+    Cancellable.run(_("Searching works by tag…"), function()
         local status, searchResult = AO3Manager:fetchFanficsByTag(tag, "revised_at")
         if status then
             FanficBrowser:show(searchResult)
         end
     end)
-    UIManager:show(InfoMessage:new{
-        text = _("Searching works by tag: " .. tag),
-        timeout = 1,
-    })
 end
 
 local function openSeriesCallback(series)
     -- Search by series
-    UIManager:scheduleIn(1, function()
+    Cancellable.run(_("Opening series…"), function()
         local status, searchResult = AO3Manager:getWorksFromSeries(series.id)
         if status then
             FanficBrowser:show(searchResult)
         end
     end)
-    UIManager:show(InfoMessage:new{
-        text = _("Opening series: " .. series.title),
-        timeout = 1,
-    })
 end
 
 -- Card page widget extending KeyValuePage. Inherits the nav bar, title bar,
@@ -139,7 +127,9 @@ end
 local FanficCardPage = KeyValuePage:extend{}
 
 function FanficCardPage:init()
-
+    self.loadMoreCallback = function()
+        self:_populateItems()
+    end
     self.page_info_text = Button:new{
         text = "",
         hold_input = {
@@ -149,9 +139,12 @@ function FanficCardPage:init()
                 return T("(%1 - %2)", (self.searchResult.cover_page and 0 or 1), self.pages - (self.searchResult.cover_page and 1 or 0))
             end,
             callback = function(input)
-                local page = tonumber(input) + (self.searchResult.cover_page and 1 or 0)
-                if page and page >= 1 and page <= self.pages then
-                    self:goToPage(page)
+                local page = tonumber(input)
+                if page then
+                    page = page + (self.searchResult.cover_page and 1 or 0)
+                    if page >= 1 and page <= self.pages then
+                        self:goToPage(page)
+                    end
                 end
             end,
             ok_text = _("Go to page"),
@@ -192,17 +185,30 @@ end
 function FanficCardPage:_populateItems(selfCall)
     if not self._card_init_done then return end
 
-    -- When at last loaded fic fetch next page if function is available and not on the last page and sanity check not in a recursive call 
-    if self.show_page == self.pages and self.searchResult.fetchNextPage and self.show_page ~= (self.totalFanfics and self.totalFanfics + (self.searchResult.cover_page and 1 or 0) or nil) and not selfCall then
-        UIManager:scheduleIn(1, function()
-            local new_fics = self.searchResult.fetchNextPage()
-            if new_fics and #new_fics > 0 then
-                for _, fic in ipairs(new_fics) do
-                    table.insert(self.fanfics, fic)
-                end
-                self.pages = #self.fanfics + (self.searchResult.cover_page and 1 or 0)
+    local coverPages = self.searchResult.cover_page and 1 or 0
+    local hasMore = self.show_page == self.pages and self.searchResult.fetchNextPage
+        and (not self.totalFanfics or self.pages - coverPages < self.totalFanfics)
+    if not selfCall and hasMore and not self.loadingNextPage then
+        self.loadingNextPage = true
+        UIManager:nextTick(function()
+            self.loadingNextPage = false
+            if not MenuStack.menu_stack[self] or self.show_page ~= self.pages or Cancellable.isBusy() then
+                return
             end
-            self:_populateItems(true)
+            Cancellable.run(_("Loading more works…"), function()
+                local newFics = self.searchResult.fetchNextPage()
+                if newFics then
+                    if #newFics == 0 then
+                        self.searchResult.fetchNextPage = nil
+                    else
+                        for _, fic in ipairs(newFics) do
+                            table.insert(self.fanfics, fic)
+                        end
+                        self.pages = #self.fanfics + coverPages
+                    end
+                end
+                self:_populateItems(true)
+            end)
         end)
     end
 
@@ -248,9 +254,27 @@ function FanficCardPage:_populateItems(selfCall)
         self.page_info_last_chev:hide()
     end
 
+    self.page_info_text.callback = hasMore and self.loadMoreCallback or nil
+    if hasMore then
+        self.page_info_text:setText(_("Load more works…"))
+        self.page_info_text:enable()
+        self.page_info_right_chev:show()
+        self.page_info_right_chev:enable()
+    elseif self.pages == 1 then
+        self.page_info_text:setText(coverPages == 1 and _("Description") or _("Work 1 of 1"))
+    end
+
     UIManager:setDirty(self, function()
         return "ui", self.dimen
     end)
+end
+
+function FanficCardPage:nextPage()
+    if self.show_page == self.pages and self.page_info_text.callback then
+        self.loadMoreCallback()
+    else
+        KeyValuePage.nextPage(self)
+    end
 end
 
 -- Show a dialog listing values in buttons with callbacks. 
@@ -495,40 +519,40 @@ function FanficCardPage:buildCard(fanfic)
 
     -- warning serious spaghetti related to determining icons from inconsistent metadata
     local rating_paths = {
-        ["Not Rated"] = "plugins/AO3Downloader.koplugin/icons/rating-notrated.png",
-        ["General Audiences"] = "plugins/AO3Downloader.koplugin/icons/rating-general-audience.png",
-        ["Teen And Up Audiences"] = "plugins/AO3Downloader.koplugin/icons/rating-teen.png",
-        ["Mature"] = "plugins/AO3Downloader.koplugin/icons/rating-mature.png",
-        ["Explicit"] = "plugins/AO3Downloader.koplugin/icons/rating-explicit.png",
+        ["Not Rated"] = "rating-notrated.png",
+        ["General Audiences"] = "rating-general-audience.png",
+        ["Teen And Up Audiences"] = "rating-teen.png",
+        ["Mature"] = "rating-mature.png",
+        ["Explicit"] = "rating-explicit.png",
     }
 
     local warning_paths = {
-        ["Creator Chose Not To Use Archive Warnings"] = "plugins/AO3Downloader.koplugin/icons/warning-chosenotto.png",
-        ["External Work"] = "plugins/AO3Downloader.koplugin/icons/warning-external-work.png",
-        ["No Archive Warnings Apply"] = "plugins/AO3Downloader.koplugin/icons/warning-no.png",
-        ["Yes"] = "plugins/AO3Downloader.koplugin/icons/warning-yes.png",
+        ["Creator Chose Not To Use Archive Warnings"] = "warning-chosenotto.png",
+        ["External Work"] = "warning-external-work.png",
+        ["No Archive Warnings Apply"] = "warning-no.png",
+        ["Yes"] = "warning-yes.png",
     }
 
     local complete_paths = {
-        ["Complete"] = "plugins/AO3Downloader.koplugin/icons/complete-yes.png",
-        ["Complete Work"] = "plugins/AO3Downloader.koplugin/icons/complete-yes.png",
-        ["Work in Progress"] = "plugins/AO3Downloader.koplugin/icons/complete-no.png",
-        ["N/A"] = "plugins/AO3Downloader.koplugin/icons/warning-no.png"
+        ["Complete"] = "complete-yes.png",
+        ["Complete Work"] = "complete-yes.png",
+        ["Work in Progress"] = "complete-no.png",
+        ["N/A"] = "warning-no.png"
     }
 
     local category_paths = {
-        ["f/m"] = "plugins/AO3Downloader.koplugin/icons/category-het.png",
-        ["m/f"] = "plugins/AO3Downloader.koplugin/icons/category-het.png",
-        ["het"] = "plugins/AO3Downloader.koplugin/icons/category-het.png",
-        ["m/m"] = "plugins/AO3Downloader.koplugin/icons/category-slash.png",
-        ["slash"] = "plugins/AO3Downloader.koplugin/icons/category-slash.png",
-        ["f/f"] = "plugins/AO3Downloader.koplugin/icons/category-femslash.png",
-        ["femslash"] = "plugins/AO3Downloader.koplugin/icons/category-femslash.png",
-        ["gen"] = "plugins/AO3Downloader.koplugin/icons/category-gen.png",
-        ["multi"] = "plugins/AO3Downloader.koplugin/icons/category-multi.png",
-        ["other"] = "plugins/AO3Downloader.koplugin/icons/category-other.png",
-        ["none"] = "plugins/AO3Downloader.koplugin/icons/category-none.png",
-        ["N/A"] = "plugins/AO3Downloader.koplugin/icons/category-none.png",
+        ["f/m"] = "category-het.png",
+        ["m/f"] = "category-het.png",
+        ["het"] = "category-het.png",
+        ["m/m"] = "category-slash.png",
+        ["slash"] = "category-slash.png",
+        ["f/f"] = "category-femslash.png",
+        ["femslash"] = "category-femslash.png",
+        ["gen"] = "category-gen.png",
+        ["multi"] = "category-multi.png",
+        ["other"] = "category-other.png",
+        ["none"] = "category-none.png",
+        ["N/A"] = "category-none.png",
     }
 
     -- Icons, title, author and saved status
@@ -538,14 +562,16 @@ function FanficCardPage:buildCard(fanfic)
             VerticalGroup:new {
                 VerticalSpan:new { width = Size.padding.default },
                 ImageWidget:new {
-                    file = rating_paths[fanfic.rating or "Not Rated"],
+                    file = icons_path .. (rating_paths[fanfic.rating] or rating_paths["Not Rated"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
                 },
                 VerticalSpan:new { width = Size.padding.small },
                 ImageWidget:new {
-                    file = (#fanfic.warnings > 0) and (warning_paths[fanfic.warnings[1]] or warning_paths["Yes"]) or (warning_paths["No Archive Warnings Apply"]),
+                    file = icons_path .. (#fanfic.warnings > 0
+                        and (warning_paths[fanfic.warnings[1]] or warning_paths["Yes"])
+                        or warning_paths["No Archive Warnings Apply"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
@@ -556,14 +582,16 @@ function FanficCardPage:buildCard(fanfic)
             VerticalGroup:new {
                 VerticalSpan:new { width = Size.padding.default},
                 ImageWidget:new {
-                    file = fanfic.category and (category_paths[fanfic.category:lower()] or category_paths["other"]) or category_paths["none"],
+                    file = icons_path .. (fanfic.category
+                        and (category_paths[fanfic.category:lower()] or category_paths["other"])
+                        or category_paths["none"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
                 },
                 VerticalSpan:new { width = Size.padding.small },
                 ImageWidget:new {
-                    file = complete_paths[fanfic.iswip] or complete_paths["N/A"],
+                    file = icons_path .. (complete_paths[fanfic.iswip] or complete_paths["N/A"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
@@ -783,14 +811,9 @@ function FanficCardPage:onTitleTap(fanfic)
                     text = _("Update"),
                     callback = function()
                         UIManager:close(dialog)
-                        UIManager:scheduleIn(1, function()
-                            AO3Manager:UpdateFanfic(downloaded)
+                        AO3Manager:UpdateFanfic(downloaded, false, function()
                             self:_populateItems(true)
                         end)
-                        UIManager:show(InfoMessage:new {
-                            text = _("Downloading work may take some time."),
-                            timeout = 1,
-                        })
                     end,
                 },
                 {
@@ -807,6 +830,12 @@ function FanficCardPage:onTitleTap(fanfic)
                 {
                     text = "Download",
                     callback = function()
+                        UIManager:close(dialog)
+                        local function download()
+                            AO3Manager:DownloadFanfic(fanfic.id, function()
+                                self:_populateItems(true)
+                            end)
+                        end
                         if Config:readSetting("show_adult_warning")
                             and (fanfic.rating == "Explicit" or fanfic.rating == "Mature" or fanfic.rating == "Not Rated")
                         then
@@ -826,8 +855,7 @@ function FanficCardPage:onTitleTap(fanfic)
                                             text = "Download",
                                             callback = function()
                                                 UIManager:close(warningDialog)
-                                                AO3Manager:DownloadFanfic(fanfic.id)
-                                                self:_populateItems(true)
+                                                download()
                                             end,
                                         },
                                     },
@@ -835,7 +863,7 @@ function FanficCardPage:onTitleTap(fanfic)
                             })
                             UIManager:show(warningDialog)
                         else
-                            AO3Manager:DownloadFanfic(fanfic.id)
+                            download()
                         end
                     end,
                 }
@@ -937,7 +965,7 @@ function FanficCardPage:onAuthorTap(fanfic)
     end
 
     if #people == 1 then
-        showAuthorInfoCallback(people[1])
+        showAuthorInfoCallback((people[1]:gsub(" %(Giftee%)$", "")))
     elseif #people > 1 then
         self:showPickerDialog(
             "Author",

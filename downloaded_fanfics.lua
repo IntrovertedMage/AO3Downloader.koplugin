@@ -1,13 +1,15 @@
-local json = require("dkjson")
+local json = require("rapidjson")
 local Paths = require("FanficPaths")
 local logger = require("logger")
 local ffiUtil = require("ffi/util")
 local Device = require("device")
+local util = require("util")
 
 local DownloadedFanfics = {}
 
 local history_file_path = Paths.getHomeDirectory() .. "/fanfic_history.json"
 local downloaded_fanfics = {}
+local save_blocked = false
 
 -- From: http://lua-users.org/wiki/CopyTable
 local function deepcopy(orig, copies)
@@ -44,15 +46,35 @@ end
 
 -- Save the downloaded fanfic history to a file
 function DownloadedFanfics.save()
-    local file, err = io.open(history_file_path, "w")
+    if save_blocked then
+        logger.err("Not saving fanfic history: the existing history could not be read or backed up")
+        return
+    end
+
+    local ok, content, encode_err = pcall(json.encode, downloaded_fanfics, { pretty = true })
+    if not ok or not content then
+        logger.err("Failed to encode fanfic history:", ok and encode_err or content)
+        return
+    end
+
+    local tmp_path = history_file_path .. ".tmp"
+    local file, err = io.open(tmp_path, "w")
     if not file then
         logger.err("Failed to save fanfic history:", err)
         return
     end
 
-    local content = json.encode(downloaded_fanfics, { indent = true })
-    file:write(content)
-    file:close()
+    local written, write_err = file:write(content)
+    local closed, close_err = file:close()
+    local renamed, rename_err
+    if written and closed then
+        renamed, rename_err = os.rename(tmp_path, history_file_path)
+    end
+    if not renamed then
+        os.remove(tmp_path)
+        logger.err("Failed to save fanfic history:", write_err or close_err or rename_err)
+        return
+    end
     logger.dbg("Fanfic history saved successfully.")
 end
 
@@ -72,20 +94,48 @@ end
 
 -- Load the downloaded fanfic history from a file
 function DownloadedFanfics.load()
-    local file, err = io.open(history_file_path, "r")
+    local file, err, errno = io.open(history_file_path, "r")
     if not file then
-        logger.dbg("No fanfic history file found. Starting fresh.")
+        save_blocked = errno ~= 2
+        if save_blocked then
+            logger.err("Failed to open fanfic history:", err)
+        end
         return
     end
 
-    local content = file:read("*a")
+    local content, read_err = file:read("*a")
     file:close()
-
-    local history, _, err = json.decode(content)
-    if not history then
-        logger.err("Failed to load fanfic history:", err)
+    if not content then
+        save_blocked = true
+        logger.err("Failed to read fanfic history:", read_err)
         return
     end
+
+    local ok, history, decode_err = pcall(json.decode, content)
+    local valid = ok and type(history) == "table"
+    if valid then
+        for _, fanfic in pairs(history) do
+            if type(fanfic) ~= "table" or fanfic.id == nil then
+                valid = false
+                break
+            end
+        end
+    end
+    if not valid then
+        local backup_base = history_file_path .. "." .. os.date("%Y%m%d-%H%M%S")
+        local backup_path = backup_base .. ".bak"
+        local index = 1
+        while util.fileExists(backup_path) do
+            backup_path = backup_base .. "-" .. index .. ".bak"
+            index = index + 1
+        end
+        local renamed, rename_err = os.rename(history_file_path, backup_path)
+        save_blocked = not renamed
+        logger.err("Failed to decode fanfic history:", (ok and decode_err or history),
+            renamed and ("kept as " .. backup_path) or ("could not back it up: " .. tostring(rename_err)))
+        return
+    end
+    save_blocked = false
 
     -- Normalize fields for all loaded fanfics
     for _, fanfic in pairs(history) do

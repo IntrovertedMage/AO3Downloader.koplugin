@@ -1,3 +1,4 @@
+local Cancellable = require("cancellable")
 local InputDialog = require("ui/widget/inputdialog")
 local ButtonDialog = require("ui/widget/buttondialog")
 local InfoMessage = require("ui/widget/infomessage")
@@ -216,7 +217,7 @@ function CustomFilterMenu:tagSelectionWidget(title, tagCatagoryForSearch, settin
                             {
                                 text = _("Search"),
                                 is_enter_default = true,
-                                callback = function()
+                                callback = Cancellable.wrap(_("Searching tags…"), function()
                                     local value = inputDialog:getInputText()
                                     if value == "" then
                                         return
@@ -231,7 +232,7 @@ function CustomFilterMenu:tagSelectionWidget(title, tagCatagoryForSearch, settin
                                         )
                                         UIManager:close(inputDialog)
                                     end
-                                end,
+                                end),
                             },
                         },
                     },
@@ -400,7 +401,7 @@ function CustomFilterMenu:singleTagSelection(title, tagCatagoryForSearch, settin
                 {
                     text = _("Search"),
                     is_enter_default = true,
-                    callback = function()
+                    callback = Cancellable.wrap(_("Searching tags…"), function()
                         local value = inputDialog:getInputText()
                         if value == "" then
                             return
@@ -414,7 +415,7 @@ function CustomFilterMenu:singleTagSelection(title, tagCatagoryForSearch, settin
                             )
                             UIManager:close(inputDialog)
                         end
-                    end,
+                    end),
                 },
             },
         },
@@ -469,7 +470,7 @@ function CustomFilterMenu:refreshMainMenu()
         },
     }
     local filters = Config:readSetting("saved_filters", {})
-    if #filters > 0 then
+    if next(filters) then
         table.insert(menuOptions, {
             text = "Saved filters:",
         })
@@ -1027,7 +1028,7 @@ function CustomFilterMenu:WorkStatSubmenu()
                 return "Comments: " .. (self.filter.comments or "any amount")
             end,
             callback = function()
-                self:selectWordCount()
+                self:selectComments()
             end,
         },
         {
@@ -1035,7 +1036,7 @@ function CustomFilterMenu:WorkStatSubmenu()
                 return "Bookmarks: " .. (self.filter.bookmarks or "any amount")
             end,
             callback = function()
-                self:selectWordCount()
+                self:selectBookmarks()
             end,
         },
     }
@@ -1164,7 +1165,7 @@ function CustomFilterMenu:selectRating()
         },
         {
             text = "Teen and Up Audiences",
-            value = "1q",
+            value = "11",
         },
         {
             text = "Mature",
@@ -1343,7 +1344,7 @@ function CustomFilterMenu:selectSortBy()
         },
         {
             text = "Comments",
-            value = "comment_count",
+            value = "comments_count",
         },
         {
             text = "Bookmarks",
@@ -1371,33 +1372,33 @@ function CustomFilterMenu:selectSortDirection()
 end
 
 -- Execute the search with the crafted filter
-function CustomFilterMenu:executeSearch()
+CustomFilterMenu.executeSearch = Cancellable.wrap(_("Searching with custom filter…"), function(self)
     if not self.filter.main_tag then
         UIManager:show(InfoMessage:new({
             text = _("Main tag is required"),
         }))
         return
     end
-    UIManager:scheduleIn(1, function()
-        self.filter.type = "works"
-        local status, searchResult = AO3Manager:executeSearch(self.filter)
+    local filter = deepcopy(self.filter)
+    filter.type = "works"
+    if filter.rating == "1q" then
+        filter.rating = "11"
+    end
+    if filter.sort_by == "comment_count" then
+        filter.sort_by = "comments_count"
+    end
+    local status, searchResult = AO3Manager:executeSearch(filter)
 
-        if not status then
-            UIManager:show(InfoMessage:new({
-                text = _("Failed to fetch results for the custom filter."),
-                timeout = 2,
-            }))
-            return
-        end
+    if not status then
+        UIManager:show(InfoMessage:new({
+            text = _("Failed to fetch results for the custom filter."),
+            timeout = 2,
+        }))
+        return
+    end
 
-        -- Show the results in the FanficBrowser
-        FanficBrowser:show(searchResult)
-    end)
-
-    UIManager:show(InfoMessage:new({
-        text = _("Searching with custom filter..."),
-        timeout = 1,
-    }))
-end
+    -- Show the results in the FanficBrowser
+    FanficBrowser:show(searchResult)
+end)
 
 return CustomFilterMenu

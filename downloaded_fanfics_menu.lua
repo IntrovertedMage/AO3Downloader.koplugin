@@ -90,7 +90,10 @@ function DownloadedFanficsMenu:show(parentMenu)
         local fandom_groups = {}
         local fandom_last_accessed = {}
         for __, fanfic in pairs(downloaded_fanfics) do
-            local fandoms = fanfic.fandoms or { _("Unknown Fandom") }
+            local fandoms = normalizeField(fanfic.fandoms)
+            if #fandoms == 0 then
+                fandoms = { _("Unknown Fandom") }
+            end
             for __, fandom in pairs(fandoms) do
                 if not fandom_groups[fandom] then
                     fandom_groups[fandom] = {}
@@ -182,17 +185,9 @@ function DownloadedFanficsMenu:show(parentMenu)
                                             {
                                                 text = _("Update"),
                                                 callback = function()
-                                                    UIManager:scheduleIn(1, function()
-                                                        -- Update the fanfic
-                                                        AO3Manager:UpdateFanfic(fanfic)
-                                                        UIManager:close(dialog)
-                                                    end)
-                                                    UIManager:show(InfoMessage:new({
-                                                        text = _("Downloading work may take some time…"),
-                                                        timeout = 1,
-                                                    }))
+                                                    UIManager:close(dialog)
+                                                    AO3Manager:UpdateFanfic(fanfic)
                                                 end,
-                                                UIManager:close(dialog),
                                             },
                                             {
                                                 text = _("View Details"),

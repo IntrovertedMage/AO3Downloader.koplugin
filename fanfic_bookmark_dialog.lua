@@ -1,3 +1,4 @@
+local Cancellable = require("cancellable")
 local Device = require("device")
 local InputDialog = require("ui/widget/inputdialog")
 local TextBoxWidget = require("ui/widget/textboxwidget")
@@ -15,7 +16,6 @@ local DownloadedFanfics = require("downloaded_fanfics")
 local AO3DownloaderClient = require("AO3_downloader_client")
 local InfoMessage = require("ui/widget/infomessage")
 local logger = require("logger")
-local NetworkMgr = require("ui/network/manager")
 
 local FanficBookmarkDialog = InputDialog:extend{
     title = "Bookmark Fanfic",
@@ -85,14 +85,14 @@ function FanficBookmarkDialog:init()
         text = self.current_fanfic.bookmarkID and "Update" or "Create",
         id = "save",
         is_enter_default = true,
-        callback = function()
+        callback = Cancellable.wrap(_("Saving bookmark…"), function()
             if self.save_bookmark_callback then
                 local result = self.save_bookmark_callback()
                 if result then
                     self.close_widget_callback()
                 end
             end
-        end
+        end)
     })
 
     if self.current_fanfic.bookmarkID then
@@ -107,7 +107,7 @@ function FanficBookmarkDialog:init()
                         {
                             text = "Yes",
                             is_enter_default = true,
-                            callback = function()
+                            callback = Cancellable.wrap(_("Deleting bookmark…"), function()
                                 if self.delete_bookmark_callback then
                                     local result = self.delete_bookmark_callback()
                                     if result then
@@ -115,7 +115,7 @@ function FanficBookmarkDialog:init()
                                     end
                                 end
                                 UIManager:close(confirmDialog)
-                            end
+                            end)
                         },
                         {
                             text = "No",
@@ -295,7 +295,7 @@ function FanficBookmarkDialog:collectionSearchWidget()
                 {
                     text = _("Search"),
                     is_enter_default = true,
-                    callback = function()
+                    callback = Cancellable.wrap(_("Searching collections…"), function()
                         local value = inputDialog:getInputText()
                         if value == "" then
                             return
@@ -311,7 +311,7 @@ function FanficBookmarkDialog:collectionSearchWidget()
                             inputDialog:onCloseKeyboard()
                             UIManager:close(inputDialog)
                         end
-                    end,
+                    end),
                 },
             },
         },
@@ -434,12 +434,7 @@ function FanficBookmarkDialog:onSwitchFocus(inputbox)
   self:onShowKeyboard()
 end
 
-function FanficBookmarkDialog:show(fanfic)
-
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-            return false
-    end
+FanficBookmarkDialog.show = Cancellable.wrap(_("Loading bookmark…"), function(self, fanfic)
 
     local request_result = AO3DownloaderClient:getUsersWorkBookmark(fanfic.id)
     if  request_result.success then
@@ -453,13 +448,11 @@ function FanficBookmarkDialog:show(fanfic)
         DownloadedFanfics.update(fanfic, false)
 
     else
-        local info_message = InfoMessage:new({
+        UIManager:show(InfoMessage:new{
             text = "Error: " .. request_result.error,
         })
-        info_message[1].ignore = "height"
-        UIManager:show(info_message)
+        return
     end
-
 
     local fanficBookmark_dialog = FanficBookmarkDialog:new({
         current_fanfic = fanfic,
@@ -469,12 +462,6 @@ function FanficBookmarkDialog:show(fanfic)
         bookmark_private = fanfic.bookmarkContent and fanfic.bookmarkContent.private or false,
         bookmark_rec = fanfic.bookmarkContent and fanfic.bookmarkContent.rec or false,
         save_dialog_callback = function(bookmark_data)
-            local NetworkMgr = require("ui/network/manager")
-            if not NetworkMgr:isConnected() then
-                NetworkMgr:runWhenConnected()
-                return false
-            end
-
             local request_result = AO3DownloaderClient:updateBookmark(
                 fanfic.id,
                 fanfic.bookmarkID,
@@ -511,12 +498,6 @@ function FanficBookmarkDialog:show(fanfic)
 
         end,
         delete_dialog_callback = function()
-            local NetworkMgr = require("ui/network/manager")
-            if not NetworkMgr:isConnected() then
-                NetworkMgr:runWhenConnected()
-                return false
-            end
-
             local request_result = AO3DownloaderClient:deleteBookmark(fanfic.bookmarkID)
 
             if request_result.success then
@@ -539,12 +520,6 @@ function FanficBookmarkDialog:show(fanfic)
         end,
 
         search_collections_callback = function(collection_name)
-            local NetworkMgr = require("ui/network/manager")
-            if not NetworkMgr:isConnected() then
-                NetworkMgr:runWhenConnected()
-                return
-            end
-
 
             local request_result = AO3DownloaderClient:searchForCollections(collection_name)
 
@@ -565,7 +540,7 @@ function FanficBookmarkDialog:show(fanfic)
     end
     UIManager:show(fanficBookmark_dialog)
     fanficBookmark_dialog:onShowKeyboard()
-end
+end)
 
 
 return FanficBookmarkDialog

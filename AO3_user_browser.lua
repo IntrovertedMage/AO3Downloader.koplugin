@@ -1,4 +1,6 @@
+local Cancellable = require("cancellable")
 
+local _ = require("gettext")
 local KeyValuePage = require("ui/widget/keyvaluepage")
 local UIManager = require("ui/uimanager")
 local FFIUtil = require("ffi/util")
@@ -21,6 +23,11 @@ local UserWindow = KeyValuePage:extend{
     title = "",
     kv_pairs = {},
 }
+
+function UserWindow:_populateItems()
+    self.show_page = math.min(self.show_page, math.max(1, self.pages))
+    KeyValuePage._populateItems(self)
+end
 
 function AO3UserBrowser:GoDownInMenu(new_title, new_keypairs)
     local current_state = {
@@ -226,7 +233,7 @@ function AO3UserBrowser:loadPage(title, menu_table, keeping_current_page)
     UIManager:show(self.AO3UserWindow)
 end
 
-function AO3UserBrowser:openFanficBrowserForCategory(category, total, fandom_name)
+AO3UserBrowser.openFanficBrowserForCategory = Cancellable.wrap(_("Loading works…"), function(self, category, total, fandom_name)
     local status, searchResult = AO3Manager:getWorksFromUserPage(self.userData.username, self.userData.pseud, category, fandom_name)
     if status then
         searchResult.count = total
@@ -236,9 +243,9 @@ function AO3UserBrowser:openFanficBrowserForCategory(category, total, fandom_nam
             text = "Error: Failed to fetch works for category: " .. tostring(category),
         })
     end
-end
+end)
 
-function AO3UserBrowser:openFanficBrowserForGifts()
+AO3UserBrowser.openFanficBrowserForGifts = Cancellable.wrap(_("Loading gifts…"), function(self)
     local status, searchResult = AO3Manager:getWorksFromUserGifts(self.userData.username)
     if status then
         FanficBrowser:show(searchResult)
@@ -247,9 +254,9 @@ function AO3UserBrowser:openFanficBrowserForGifts()
             text = "Error: Failed to fetch gift works for user: " .. tostring(self.userData.username),
         })
     end
-end
+end)
 
-function AO3UserBrowser:openUserSeriesList()
+AO3UserBrowser.openUserSeriesList = Cancellable.wrap(_("Loading series…"), function(self)
     local success, seriesList, getNextPage = AO3Manager:getSeriesFromUserPage(self.userData.username, self.userData.pseud)  --
     if success and seriesList then
         local series_menu_kv = {}
@@ -269,14 +276,14 @@ function AO3UserBrowser:openUserSeriesList()
             table.insert(series_menu_kv, {
                 series.title,
                 "",
-                callback = function()
+                callback = Cancellable.wrap(_("Loading series…"), function()
                     local status, searchResult = AO3Manager:getWorksFromSeries(series.id)
                     if not status then
                         return
                     end
 
                     FanficBrowser:show(searchResult)
-                end,
+                end),
                 separator = true,
             })
             table.insert(series_menu_kv,{
@@ -307,6 +314,7 @@ function AO3UserBrowser:openUserSeriesList()
             end
         end
 
+        local exhausted = false
         local function refreshSeriesMenu()
             series_menu_kv = {}
             insert_back_to_profile_item()
@@ -316,24 +324,27 @@ function AO3UserBrowser:openUserSeriesList()
                 series_menu_kv[#series_menu_kv].separator = true
             end
 
-            table.insert(series_menu_kv, {
-                "Load more series...",
-                "",
-                callback = function()
-                    local extra_series_list = getNextPage()
+            if not exhausted then
+                table.insert(series_menu_kv, {
+                    "Load more series...",
+                    "",
+                    callback = Cancellable.wrap(_("Loading more series…"), function()
+                        local extra_series_list = getNextPage()
 
-                    if #extra_series_list > 0 then
-                        for __, series in pairs(extra_series_list) do
-                            table.insert(seriesList, series)
+                        if extra_series_list then
+                            exhausted = #extra_series_list == 0
+                            for __, series in pairs(extra_series_list) do
+                                table.insert(seriesList, series)
+                            end
+
+                            refreshSeriesMenu()
+                            self:loadPage("Series", series_menu_kv, true)
+
+
                         end
-
-                        refreshSeriesMenu()
-                        self:loadPage("Series", series_menu_kv, true)
-
-
-                    end
-                end,
-            })
+                    end),
+                })
+            end
         end
 
         refreshSeriesMenu()
@@ -341,9 +352,9 @@ function AO3UserBrowser:openUserSeriesList()
 
         self:GoDownInMenu("Series", series_menu_kv)
     end
-end
+end)
 
-function AO3UserBrowser:openUserCollectionsList()
+AO3UserBrowser.openUserCollectionsList = Cancellable.wrap(_("Loading collections…"), function(self)
     local success, collectionsList, getNextPage = AO3Manager:getCollectionsFromUserPage(self.userData.username)
     if success and collectionsList then
         local collections_menu_kv = {}
@@ -363,14 +374,14 @@ function AO3UserBrowser:openUserCollectionsList()
             table.insert(collections_menu_kv, {
                 collection.title,
                 "",
-                callback = function()
+                callback = Cancellable.wrap(_("Loading collection…"), function()
                     local status, searchResult = AO3Manager:getWorksFromCollection(collection.id)
                     if not status then
                         return
                     end
 
                     FanficBrowser:show(searchResult)
-                end,
+                end),
                 separator = true,
             })
             table.insert(collections_menu_kv,{
@@ -397,6 +408,7 @@ function AO3UserBrowser:openUserCollectionsList()
             end
         end
 
+        local exhausted = false
         local function refreshCollectionsMenu()
             collections_menu_kv = {}
             insert_back_to_profile_item()
@@ -406,30 +418,33 @@ function AO3UserBrowser:openUserCollectionsList()
                 collections_menu_kv[#collections_menu_kv].separator = true
             end
 
-            table.insert(collections_menu_kv, {
-                "Load more collections...",
-                "",
-                callback = function()
-                    local extra_collections_list = getNextPage()
+            if not exhausted then
+                table.insert(collections_menu_kv, {
+                    "Load more collections...",
+                    "",
+                    callback = Cancellable.wrap(_("Loading more collections…"), function()
+                        local extra_collections_list = getNextPage()
 
-                    if #extra_collections_list > 0 then
-                        for __, collection in pairs(extra_collections_list) do
-                            table.insert(collectionsList, collection)
+                        if extra_collections_list then
+                            exhausted = #extra_collections_list == 0
+                            for __, collection in pairs(extra_collections_list) do
+                                table.insert(collectionsList, collection)
+                            end
+
+                            refreshCollectionsMenu()
+                            self:loadPage("Collections", collections_menu_kv, true)
                         end
-
-                        refreshCollectionsMenu()
-                        self:loadPage("Collections", collections_menu_kv, true)
-                    end
-                end,
-            })
+                    end),
+                })
+            end
         end
 
         refreshCollectionsMenu()
         self:GoDownInMenu("Collections", collections_menu_kv)
     end
-end
+end)
 
-function AO3UserBrowser:openPseudsList()
+AO3UserBrowser.openPseudsList = Cancellable.wrap(_("Loading pseuds…"), function(self)
     local success, pseuds = AO3Manager:getPseudsForUser(self.userData.username)
     if success and pseuds then
         local pseuds_menu_kv = {}
@@ -447,7 +462,7 @@ function AO3UserBrowser:openPseudsList()
             table.insert(pseuds_menu_kv, {
                 T("%1 (%2 works) (%3 recs)", pseud.name, pseud.works_count, pseud.recs_count),
                 "",
-                callback = function()
+                callback = Cancellable.wrap(_("Loading profile…"), function()
                     local success, userData = AO3Manager:getUserData(self.userData.username, pseud.name)
                     if success then
                         self:show(userData)
@@ -456,7 +471,7 @@ function AO3UserBrowser:openPseudsList()
                             text = T("Failed to fetch data for pseud: '%1'", pseud.name),
                         }))
                     end
-                end,
+                end),
             })
 
         end
@@ -470,6 +485,6 @@ function AO3UserBrowser:openPseudsList()
             text = T("Failed to fetch pseuds for user: '%1'", self.userData.username),
         }))
     end
-end
+end)
 
 return AO3UserBrowser

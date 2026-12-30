@@ -2,8 +2,11 @@
 local DataStorage = require("datastorage")
 local logger = require("logger")
 local DownloadedFanfics = require("downloaded_fanfics")
-local util = require("frontend/util")
+local util = require("util")
 local Paths = require("FanficPaths")
+local LuaSettings = require("luasettings")
+
+local settings_path = DataStorage:getSettingsDir() .. "/fanfic.lua"
 
 local config_instance = nil
 
@@ -26,11 +29,10 @@ local function createConfig()
     }
 
     function config:init()
-        if not util.fileExists(DataStorage:getSettingsDir() .. "/fanfic.lua") then
+        if not util.fileExists(settings_path) then
             self:setup()
-        end
-
-        if self:readSetting("version") == nil then
+            self:saveSetting("version", self.default_settings.version)
+        elseif LuaSettings:open(settings_path):hasNot("version") then
             self:updateSettingsFile_1()
         end
     end
@@ -38,17 +40,6 @@ local function createConfig()
     function config:setup()
         util.makePath(Paths:getHomeDirectory())
         util.makePath(Paths:getHomeDirectory().."/Downloads/")
-        self:setDefault()
-    end
-
-    function config:setDefault()
-        local settings = require("luasettings"):open(DataStorage:getSettingsDir() .. "/fanfic.lua")
-        for setting, value in pairs(self.default_settings) do
-            settings:readSetting(setting, value)
-        end
-        self.updated = true
-        self:onFlushSettings(settings)
-        settings:close()
     end
 
     function config:updateSettingsFile_1()
@@ -70,31 +61,18 @@ local function createConfig()
     end
 
     function config:readSetting(key, default)
-        local settings = require("luasettings"):open(DataStorage:getSettingsDir() .. "/fanfic.lua")
-
-        default =  default or config.default_settings[key]
-
-        local setting = settings:readSetting(key, default)
-        self.updated = true
-        self:onFlushSettings(settings)
-        settings:close()
-        return setting
-    end
-
-    function config:saveSetting(key, default)
-        local settings = require("luasettings"):open(DataStorage:getSettingsDir() .. "/fanfic.lua")
-        settings:saveSetting(key, default)
-        self.updated = true
-        self:onFlushSettings(settings)
-        settings:close()
-    end
-
-
-    function config:onFlushSettings(settings)
-        if self and self.updated then
-            settings:flush()
-            self.updated = nil
+        local value = LuaSettings:open(settings_path):readSetting(key)
+        if value ~= nil then
+            return value
         end
+        if default ~= nil then
+            return default
+        end
+        return self.default_settings[key]
+    end
+
+    function config:saveSetting(key, value)
+        LuaSettings:open(settings_path):saveSetting(key, value):close()
     end
 
     return config

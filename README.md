@@ -27,7 +27,6 @@ The plugins menu is found under the search tab in the top menu on the second pag
 
 This plugin can also be installed and updated using the [storefront.koplugin](https://github.com/ultimatejimmy/storefront.koplugin) plugin.
 
-
 ## Features I want to work on
 - ~~Support using a AO3 account~~ - done 
 - ~~Commenting and giving kudos to works right from the plugin~~ - done
