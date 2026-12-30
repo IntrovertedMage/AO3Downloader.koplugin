@@ -27,9 +27,6 @@ The plugins menu is found under the search tab in the top menu on the second pag
 
 This plugin can also be installed and updated using the [storefront.koplugin](https://github.com/ultimatejimmy/storefront.koplugin) plugin.
 
-Custom archive URLs require HTTPS with a trusted certificate. The plugin uses the system CA bundle when available and the bundled Mozilla roots otherwise. Set `SSL_CERT_FILE` in KOReader's environment to use a custom CA bundle.
-
-
 ## Features I want to work on
 - ~~Support using a AO3 account~~ - done 
 - ~~Commenting and giving kudos to works right from the plugin~~ - done

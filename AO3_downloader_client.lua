@@ -330,8 +330,8 @@ local function isEpub(filepath)
 end
 
 function AO3DownloaderClient:downloadEpub(download_link, filepath)
-    if not download_link or not download_link:match("^https://") then
-        return fail("Invalid or missing HTTPS URL for EPUB download: %1", tostring(download_link))
+    if not download_link or not download_link:match("^https?://") then
+        return fail("Invalid or missing URL for EPUB download: %1", tostring(download_link))
     end
 
     local part_path = filepath .. ".part"

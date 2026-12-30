@@ -1,7 +1,7 @@
 local Cancellable = require("cancellable")
 local Config = require("fanfic_config")
 local FFIUtil = require("ffi/util")
-local TLS = require("ao3_tls")
+local https = require("ssl.https")
 local ltn12 = require("ltn12")
 local logger = require("logger")
 local socketutil = require("socketutil")
@@ -12,7 +12,7 @@ local HTTP = {}
 local cookies = Config:readSetting("cookies") or {}
 
 local function originOf(url)
-    return url:match("^(https://[^/?#]+)")
+    return url:match("^(https?://[^/?#]+)")
 end
 
 local function cookieHeader(origin, custom_cookies)
@@ -83,7 +83,7 @@ local function fetchOnce(request, filepath)
 
     request.sink = sink
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-    local ok, response, status, headers = pcall(TLS.request, request)
+    local ok, response, status, headers = pcall(https.request, request)
     socketutil:reset_timeout()
     if file then
         local closed, err = file:close()
@@ -120,7 +120,7 @@ local function fetch(url, method, body, opts)
     while true do
         local origin = originOf(url)
         if not origin then
-            err = "Expected an HTTPS URL"
+            err = "Invalid request URL"
             break
         end
 
@@ -137,6 +137,8 @@ local function fetch(url, method, body, opts)
             headers = headers,
             source = body and ltn12.source.string(body),
             redirect = false,
+            protocol = "any",
+            options = "all",
         }, opts.filepath)
 
         if response_headers and response_headers["set-cookie"] then
@@ -150,7 +152,8 @@ local function fetch(url, method, body, opts)
         if REDIRECT[status] and response_headers and response_headers.location then
             local target = URL.absolute(url, response_headers.location)
             local target_origin = originOf(target)
-            if redirects >= MAX_REDIRECTS or not target_origin then
+            if redirects >= MAX_REDIRECTS or not target_origin
+                or (origin:sub(1, 6) == "https:" and target_origin:sub(1, 6) ~= "https:") then
                 err = "Invalid or excessive redirects"
                 break
             end
