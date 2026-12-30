@@ -32,9 +32,8 @@ function FanficSearch:show(onDownloadCallback)
                             return
                         end
 
-                        onDownloadCallback(inputText)
-
                         UIManager:close(fanfic_lookup_dialog)
+                        onDownloadCallback(inputText)
                     end,
                 },
             }

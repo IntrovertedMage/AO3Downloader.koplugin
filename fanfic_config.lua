@@ -4,6 +4,9 @@ local logger = require("logger")
 local DownloadedFanfics = require("downloaded_fanfics")
 local util = require("util")
 local Paths = require("FanficPaths")
+local LuaSettings = require("luasettings")
+
+local settings_path = DataStorage:getSettingsDir() .. "/fanfic.lua"
 
 local config_instance = nil
 
@@ -26,11 +29,10 @@ local function createConfig()
     }
 
     function config:init()
-        if not util.fileExists(DataStorage:getSettingsDir() .. "/fanfic.lua") then
+        if not util.fileExists(settings_path) then
             self:setup()
-        end
-
-        if self:readSetting("version") == nil then
+            self:saveSetting("version", self.default_settings.version)
+        elseif LuaSettings:open(settings_path):hasNot("version") then
             self:updateSettingsFile_1()
         end
     end
@@ -59,35 +61,18 @@ local function createConfig()
     end
 
     function config:readSetting(key, default)
-        local settings = require("luasettings"):open(DataStorage:getSettingsDir() .. "/fanfic.lua")
-
-        default =  default or config.default_settings[key]
-
-        -- no flush: reads must not write
-        return settings:readSetting(key, default)
-    end
-
-    function config:saveSetting(key, default)
-        local settings = require("luasettings"):open(DataStorage:getSettingsDir() .. "/fanfic.lua")
-        settings:saveSetting(key, default)
-        settings:close()
-    end
-
-    -- Returns true when value was added.
-    function config:toggleInSetting(key, value)
-        local list = self:readSetting(key, {})
-        local index = util.arrayContains(list, value)
-        if index then
-            table.remove(list, index)
-        else
-            table.insert(list, value)
+        local value = LuaSettings:open(settings_path):readSetting(key)
+        if value ~= nil then
+            return value
         end
-        self:saveSetting(key, list)
-        return not index
+        if default ~= nil then
+            return default
+        end
+        return self.default_settings[key]
     end
 
-    function config:getAO3Domain()
-        return self:readSetting("AO3_domain")
+    function config:saveSetting(key, value)
+        LuaSettings:open(settings_path):saveSetting(key, value):close()
     end
 
     return config

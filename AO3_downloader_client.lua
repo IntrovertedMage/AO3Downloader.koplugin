@@ -1,556 +1,1263 @@
--- Every public method returns its value on success, or nil and an error message.
--- Methods make requests, so they must run inside Cancellable.run (one action at a time);
--- calling one outside raises, and a cancel unwinds them by throwing Cancellable.CANCELLED.
 local logger = require("logger")
-local FFIUtil = require("ffi/util")
-local T = FFIUtil.template
+local T = require("ffi/util").template
 local Config = require("fanfic_config")
-local HTTPQueryHandler = require("ao3_http")
-local URL = require("url")
 local AO3WebParser = require("ao3_parser")
-local htmlparser = require("htmlparser")
+local HTTP = require("ao3_http")
 local json = require("rapidjson")
+local socket_url = require("socket.url")
+local htmlparser = require("htmlparser")
 htmlparser_looplimit = 1000000000
+
+local function getAO3URL()
+    return Config:readSetting("AO3_domain")
+end
 
 local AO3DownloaderClient = {}
 
-local function ao3URL(path, query)
-    local base = Config:getAO3Domain() .. path
-    return query and URL.withQuery(base, query) or base
+local function urlEncode(value)
+    return (tostring(value):gsub("[^%w%-%.%_%~]", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end))
 end
 
-local function failure(error_message, result)
-    return nil, T("%1 Status: %2", error_message, result.error or result.status or "unknown error")
+local function encodeForm(params)
+    local parts = {}
+    for key, value in pairs(params) do
+        local encoded = urlEncode(value):gsub("%%20", "+")
+        parts[#parts + 1] = urlEncode(key) .. "=" .. encoded
+    end
+    return table.concat(parts, "&")
 end
 
-local function getPage(url, error_message, opts)
-    local result, body = HTTPQueryHandler.get(url, opts)
-    if not result.success then
-        if result.status == 404 and opts and opts.not_found then
-            return nil, opts.not_found
-        end
-        return failure(error_message, result)
-    end
-    return htmlparser.parse(body)
-end
+function AO3DownloaderClient:requestAO3Token()
+    logger.dbg("AO3Downloader.koplugin: Requesting AO3 token...")
+    local tokenRequestURL = getAO3URL() .. "/token_dispenser.json"
 
-local function parsePage(url, error_message, parse, opts)
-    local root, err = getPage(url, error_message, opts)
-    if not root then
-        return nil, err
-    end
-    return parse(root)
-end
+    local headers = {
+        ["Accept"] = "application/json, text/javascript, */*; q=0.01",
+    }
 
-local function getJSON(url, error_message)
-    local result, body = HTTPQueryHandler.get(url, { json = true })
-    if not result.success then
-        return failure(error_message, result)
-    end
-    local data = json.decode(body)
-    if not data then
-        return nil, T("%1 Invalid JSON response.", error_message)
-    end
-    return data
-end
+    local request_result, body = HTTP.get(tokenRequestURL, { headers = headers })
 
-local function postAction(url, fields, ok_statuses, error_message, opts)
-    local result, body = HTTPQueryHandler.postForm(url, fields, opts)
-    for _, status in ipairs(ok_statuses) do
-        if result.status == status then
-            return result, body
-        end
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to request AO3 token. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
     end
-    return failure(error_message, result)
-end
 
-local function fetchToken()
-    logger.dbg("AO3Downloader.koplugin: Requesting AO3 token…")
-    local data, err = getJSON(ao3URL("/token_dispenser.json"), "Failed to request AO3 token.")
-    if data and not data.token then
-        data, err = nil, "AO3 token not found in response."
-    end
-    if not data then
-        return nil, T("Failed to retrieve AO3 token: %1", err)
-    end
-    return data.token
-end
+    local token_data = json.decode(body)
 
-local function requireLogin(action)
-    local session, err = AO3DownloaderClient:GetSessionStatus()
-    if not session then
-        return nil, T("Failed to check login status: %1", err)
+    if type(token_data) ~= "table" then
+        return {
+            success = false,
+            error = T("Failed to parse AO3 token response."),
+        }
     end
-    if not session.logged_in then
-        return nil, T("User must be logged in to %1.", action)
-    end
-    return session
-end
 
-local function requireLoginToken(action)
-    local session, err = requireLogin(action)
-    if not session then
-        return nil, err
+    if type(token_data.token) == "string" and token_data.token ~= "" then
+        return {
+            success = true,
+            token = token_data.token,
+        }
+    else
+        return {
+            success = false,
+            error = T("AO3 token not found in response."),
+        }
     end
-    session.token, err = fetchToken()
-    if not session.token then
-        return nil, err
-    end
-    return session
-end
-
-local function followSessionRedirect(result, error_message, body_class, mismatch_message)
-    local root, err = getPage(result.response_headers["location"] or ao3URL(""), error_message)
-    if not root then
-        return nil, err
-    end
-    if #root:select("body." .. body_class) == 0 then
-        return nil, mismatch_message
-    end
-    return true
 end
 
 function AO3DownloaderClient:startLoggedInSession(username, password)
-    local homepage_url = ao3URL("")
+    local homepage_url = getAO3URL()
 
-    local homepage = HTTPQueryHandler.get(homepage_url)
-    if not homepage.success then
-        return failure("Failed to access AO3 homepage.", homepage)
+    local request_result = HTTP.get(homepage_url)
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to access AO3 homepage. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
     end
 
-    local token, err = fetchToken()
-    if not token then
-        return nil, err
+    local ao3_token = self:requestAO3Token()
+
+    if not ao3_token.success then
+        return {
+            success = false,
+            error = T("Failed to retrieve AO3 token: %1", ao3_token.error or "unknown error"),
+        }
     end
 
-    local result
-    result, err = postAction(homepage_url .. "/users/login", {
-        ["authenticity_token"] = token,
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+    }
+
+    local form_data = encodeForm({
+        ["authenticity_token"] = ao3_token.token,
         ["user[login]"] = username,
         ["user[password]"] = password,
         ["commit"] = "Log In",
-    }, { 302 }, "Login failed.")
-    if not result then
-        return nil, err
+    })
+
+    request_result = HTTP.post(homepage_url .. "/users/login", form_data, { headers = headers })
+
+    if not request_result.success or request_result.status ~= 302 then
+        return {
+            success = false,
+            error = T("Login failed. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
     end
 
-    return followSessionRedirect(result, "Failed to complete login redirect.", "logged-in",
-        "Login failed. Please check your credentials.")
+    local location = request_result.response_headers and request_result.response_headers.location
+    local redirect_url = socket_url.absolute(homepage_url, location or homepage_url)
+
+    local redirect_result, body_content = HTTP.get(redirect_url)
+
+    if not redirect_result.success then
+        return {
+            success = false,
+            error = T("Failed to complete login redirect. Status: %1", redirect_result.status or "unknown error"),
+        }
+    end
+
+    if body_content:find('<body[^>]*class="[^"]*logged%-in[^"]*"') then
+        return {
+            success = true,
+        }
+    else
+        return {
+            success = false,
+            error = T("Login failed. Please check your credentials."),
+        }
+    end
 end
 
 function AO3DownloaderClient:endLoggedInSession()
-    logger.dbg("AO3Downloader.koplugin: Ending logged-in AO3 session…")
-    local token, err = fetchToken()
-    if not token then
-        return nil, err
+    logger.dbg("AO3Downloader.koplugin: Ending logged-in AO3 session...")
+    local authenticity_token = self:requestAO3Token()
+
+    if not authenticity_token.success then
+        return {
+            success = false,
+            error = T("Failed to retrieve AO3 token for logout: %1", authenticity_token.error or "unknown error"),
+        }
     end
 
-    local result
-    result, err = postAction(ao3URL("/users/logout"), {
+    local logout_url = T("%1/users/logout", getAO3URL())
+
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+    }
+
+    local form_data = encodeForm({
         ["_method"] = "delete",
-        ["authenticity_token"] = token,
-    }, { 302 }, "Failed to perform logout request.")
-    if not result then
-        return nil, err
+        ["authenticity_token"] = authenticity_token.token,
+    })
+
+    local request_result = HTTP.post(logout_url, form_data, { headers = headers })
+
+    if not request_result.success or request_result.status ~= 302 then
+        return {
+            success = false,
+            error = T("Failed to perform logout request. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
     end
 
-    return followSessionRedirect(result, "Failed to complete logout redirect.", "logged-out",
-        "Logout may have failed; still appears to be logged in.")
+    local location = request_result.response_headers and request_result.response_headers.location
+    local redirect_url = socket_url.absolute(logout_url, location or getAO3URL())
+
+    local redirect_result, body_content = HTTP.get(redirect_url)
+    if not redirect_result.success then
+        return {
+            success = false,
+            error = T("Failed to complete logout redirect. Status: %1", redirect_result.status or "unknown error"),
+        }
+    end
+
+    if body_content:find('<body[^>]*class="[^"]*logged%-out[^"]*"') then
+        return {
+            success = true,
+        }
+    else
+        return {
+            success = false,
+            error = T("Logout may have failed; still appears to be logged in."),
+        }
+    end
 end
 
 function AO3DownloaderClient:GetSessionStatus()
-    logger.dbg("AO3Downloader.koplugin: Checking AO3 session status…")
-    local root, err = getPage(ao3URL(""), "Failed to access AO3 homepage.")
-    if not root then
-        return nil, err
+    logger.dbg("AO3Downloader.koplugin: Checking AO3 session status...")
+    local homepage_url = getAO3URL()
+
+    local request_result, body_content = HTTP.get(homepage_url)
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to access AO3 homepage. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
     end
 
-    if #root:select("body.logged-in") == 0 then
-        return { logged_in = false }
-    end
+    local root = htmlparser.parse(body_content)
 
-    for _, link in ipairs(root:select('a[href^="/users/"]')) do
-        local username = link.attributes and link.attributes.href and link.attributes.href:match("^/users/([^/]+)$")
-        if username then
-            return { logged_in = true, username = username }
+    local is_logged_in = #root:select('body.logged-in') > 0
+
+    if is_logged_in then
+        local usernames_select = root:select('a[href^="/users/"]')
+
+        -- Filter out any links that do not match the expected "/users/username" pattern
+        for index = #usernames_select, 1, -1 do
+            local href = usernames_select[index].attributes and usernames_select[index].attributes.href
+            if not href or not href:match('^/users/[^/]+$') then
+                table.remove(usernames_select, index)
+            end
         end
+
+        if  #usernames_select == 0 then
+            return {
+                session_exists = true,
+                success = false,
+                error = T("Failed to parse username from AO3 homepage."),
+            }
+        end
+
+        -- parse username from "/users/username" href
+        local username = usernames_select[1].attributes.href:match("/users/([^/]+)")
+
+        return {
+            session_exists = true,
+            logged_in = true,
+            username = username,
+            success = true,
+        }
+    else
+        return {
+            session_exists = true,
+            logged_in = false,
+            username = nil,
+            success = true,
+        }
+
     end
-    return nil, "Failed to parse username from AO3 homepage."
 end
 
 function AO3DownloaderClient:getWorkMetadata(work_id)
     logger.dbg("AO3Downloader.koplugin: Fetching metadata for work ID: " .. tostring(work_id))
-    local work_metadata, err = parsePage(ao3URL(T("/works/%1", work_id)), "Failed to fetch work metadata.",
-        AO3WebParser.parseWorkPage, { cookies = { ["view_adult"] = "true" } })
-    if work_metadata then
-        work_metadata.id = work_id
-        work_metadata.epub_link = work_metadata.epub_href and ao3URL(work_metadata.epub_href)
-        work_metadata.epub_href = nil
+    local url = T("%1/works/%2", getAO3URL(), work_id)
+
+    local request_result, body = HTTP.get(url, { cookies = {["view_adult"] = "true" } })
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch work metadata. Status: %1", request_result.error or request_result.status or "unknown error");
+        }
     end
-    return work_metadata, err
+
+    local html_root = htmlparser.parse(body)
+
+    local work_metadata = AO3WebParser:parseWorkPage(html_root);
+    work_metadata.id = work_id
+
+    return {
+        success = true,
+        work_metadata = work_metadata,
+    }
+
 end
 
 function AO3DownloaderClient:downloadEpub(download_link, filepath)
-    logger.dbg("AO3Downloader.koplugin: Downloading EPUB from link: " .. tostring(download_link) .. " to filepath: " .. tostring(filepath))
     if not download_link or not download_link:match("^https?://") then
-        return nil, T("Invalid or missing URL for EPUB download: %1", tostring(download_link))
+        return {
+            success = false,
+            error = T("Invalid or missing URL for EPUB download: %1", tostring(download_link)),
+        }
     end
 
-    -- download beside the target so a failed or cancelled download never clobbers an existing EPUB;
-    -- pcall only to delete the partial file, then re-raise so a cancel still unwinds
     local part_path = filepath .. ".part"
-    local ok, result = pcall(HTTPQueryHandler.get, download_link, {
+    local result = HTTP.get(download_link, {
         headers = { ["Accept"] = "application/epub+zip" },
         filepath = part_path,
     })
-    if not ok then
-        os.remove(part_path)
-        error(result, 0)
+    if not result.success then
+        return {
+            success = false,
+            error = T("Failed to download EPUB. Status: %1", result.error or result.status or "unknown error"),
+        }
     end
 
-    if not result.success then
+    local file = io.open(part_path, "rb")
+    local signature = file and file:read(4)
+    if file then
+        file:close()
+    end
+    if signature ~= "PK\003\004" then
         os.remove(part_path)
-        return failure("Failed to download EPUB.", result)
+        return {
+            success = false,
+            error = "Downloaded file is not an EPUB.",
+        }
     end
 
     local renamed, err = os.rename(part_path, filepath)
     if not renamed then
         os.remove(part_path)
-        return nil, T("Failed to save EPUB. Error: %1", tostring(err))
+        return {
+            success = false,
+            error = T("Failed to save EPUB. Error: %1", err),
+        }
     end
 
-    return filepath
-end
-
-local function listWorks(url, error_message)
-    return parsePage(url, error_message, AO3WebParser.parseWorkSearchResults)
-end
-
-local function joinedTags(list)
-    return list and table.concat(list, ",")
+    return {
+        success = true,
+        filepath = filepath,
+    }
 end
 
 function AO3DownloaderClient:searchByFilter(filter, page_no)
-    logger.dbg("AO3Downloader.koplugin: Executing work search by filter. Page no: " .. tostring(page_no))
-    local excluded = {}
-    for _, key in ipairs({ "exclude_fandom_names", "exclude_characters", "exclude_relationships", "exclude_additional_tags" }) do
-        if filter[key] and #filter[key] > 0 then
-            table.insert(excluded, joinedTags(filter[key]))
-        end
+    local page = page_no or 1 -- Default to the first page if no page is specified
+    logger.dbg("AO3Downloader.koplugin: Executing work search by parameters. Page no: " .. tostring(page_no))
+
+    local searchURL = getAO3URL()
+
+    local parameters
+    if filter.type == "works" then
+        parameters = {
+            ["work_search[complete]"] = filter.completion_status or nil,
+            ["work_search[crossover]"] = filter.crossovers or nil,
+            ["work_search[single_chapter]"] = filter.single_chapter or nil,
+            ["work_search[word_count]"] = filter.word_count or nil,
+            ["work_search[language_id]"] = filter.language_id or nil,
+            ["work_search[date_from]"] = filter.date_from or nil,
+            ["work_search[date_to]"] = filter.date_to or nil,
+            ["work_search[fandom_names]"] = filter.fandom_names and table.concat(filter.fandom_names, ",") or nil,
+            ["work_search[rating_ids]"] = filter.rating or nil,
+            ["work_search[archive_warning_ids][]"] = filter.warnings or nil,
+            ["exclude_work_search[archive_warning_ids][]"] = filter.exclude_warnings or nil,
+            ["work_search[category_ids][]"] = filter.categories or nil,
+            ["exclude_work_search[category_ids][]"] = filter.exclude_categories or nil,
+            ["work_search[character_names]"] = filter.characters and table.concat(filter.characters, ",") or nil,
+            ["work_search[relationship_names]"] = filter.relationships and table.concat(filter.relationships, ",") or nil,
+            ["work_search[freeform_names]"] = filter.additional_tags and table.concat(filter.additional_tags, ",") or nil,
+            ["work_search[hits]"] = filter.hits or nil,
+            ["work_search[kudos_count]"] = filter.kudos or nil,
+            ["work_search[comments_count]"] = filter.comments or nil,
+            ["work_search[bookmarks_count]"] = filter.bookmarks or nil,
+            ["work_search[sort_column]"] = filter.sort_by or nil,
+            ["work_search[sort_direction]"] = filter.sort_direction or nil,
+
+            ["work_search[excluded_tag_names]"] = table.concat({
+                filter.exclude_fandom_names and table.concat(filter.exclude_fandom_names, ",") or "",
+                filter.exclude_characters and table.concat(filter.exclude_characters, ",") or "",
+                filter.exclude_relationships and table.concat(filter.exclude_relationships, ",") or "",
+                filter.exclude_additional_tags and table.concat(filter.exclude_additional_tags, ",") or "",
+            }, ","),
+        }
+    elseif filter.type == "bookmarks" then
+        parameters = {
+            ["bookmark_search[complete]"] = filter.completion_status or nil,
+            ["bookmark_search[crossover]"] = filter.crossovers or nil,
+            ["bookmark_search[single_chapter]"] = filter.single_chapter or nil,
+            ["bookmark_search[word_count]"] = filter.word_count or nil,
+            ["bookmark_search[language_id]"] = filter.language_id or nil,
+            ["bookmark_search[date_from]"] = filter.date_from or nil,
+            ["bookmark_search[date_to]"] = filter.date_to or nil,
+            ["bookmark_search[fandom_names]"] = filter.fandom_names and table.concat(filter.fandom_names, ",") or nil,
+            ["bookmark_search[rating_ids]"] = filter.rating or nil,
+            ["bookmark_search[archive_warning_ids][]"] = filter.warnings or nil,
+            ["exclude_bookmark_search[archive_warning_ids][]"] = filter.exclude_warnings or nil,
+            ["bookmark_search[category_ids][]"] = filter.categories or nil,
+            ["exclude_bookmark_search[category_ids][]"] = filter.exclude_categories or nil,
+            ["bookmark_search[character_names]"] = filter.characters and table.concat(filter.characters, ",") or nil,
+            ["bookmark_search[relationship_names]"] = filter.relationships and table.concat(filter.relationships, ",") or nil,
+            ["bookmark_search[freeform_names]"] = filter.additional_tags and table.concat(filter.additional_tags, ",") or nil,
+            ["bookmark_search[hits]"] = filter.hits or nil,
+            ["bookmark_search[kudos_count]"] = filter.kudos or nil,
+            ["bookmark_search[comments_count]"] = filter.comments or nil,
+            ["bookmark_search[bookmarks_count]"] = filter.bookmarks or nil,
+            ["bookmark_search[sort_column]"] = filter.sort_by or nil,
+            ["bookmark_search[sort_direction]"] = filter.sort_direction or nil,
+
+            ["bookmark_search[excluded_tag_names]"] = table.concat({
+                filter.exclude_fandom_names and table.concat(filter.exclude_fandom_names, ",") or "",
+                filter.exclude_characters and table.concat(filter.exclude_characters, ",") or "",
+                filter.exclude_relationships and table.concat(filter.exclude_relationships, ",") or "",
+                filter.exclude_additional_tags and table.concat(filter.exclude_additional_tags, ",") or "",
+            }, ","),
+            ["bookmark_search[with_notes]"] = filter.with_notes or nil,
+            ["bookmark_search[rec]"] = filter.rec or nil,
+        }
+    else
+        return false, {error = "Invalid filter search type"}
     end
 
-    local query = {
-        commit = "Sort and Filter",
-        page = page_no or 1,
-        tag_id = filter.main_tag,
-        ["work_search[complete]"] = filter.completion_status,
-        ["work_search[crossover]"] = filter.crossovers,
-        ["work_search[single_chapter]"] = filter.single_chapter,
-        ["work_search[word_count]"] = filter.word_count,
-        ["work_search[language_id]"] = filter.language_id,
-        ["work_search[date_from]"] = filter.date_from,
-        ["work_search[date_to]"] = filter.date_to,
-        ["work_search[rating_ids]"] = filter.rating,
-        ["work_search[archive_warning_ids][]"] = filter.warnings,
-        ["exclude_work_search[archive_warning_ids][]"] = filter.exclude_warnings,
-        ["work_search[category_ids][]"] = filter.categories,
-        ["exclude_work_search[category_ids][]"] = filter.exclude_categories,
-        ["work_search[fandom_names]"] = joinedTags(filter.fandom_names),
-        ["work_search[character_names]"] = joinedTags(filter.characters),
-        ["work_search[relationship_names]"] = joinedTags(filter.relationships),
-        ["work_search[freeform_names]"] = joinedTags(filter.additional_tags),
-        ["work_search[excluded_tag_names]"] = table.concat(excluded, ","),
-        ["work_search[hits]"] = filter.hits,
-        ["work_search[kudos_count]"] = filter.kudos,
-        ["work_search[comments_count]"] = filter.comments,
-        ["work_search[bookmarks_count]"] = filter.bookmarks,
-        ["work_search[sort_column]"] = filter.sort_by,
-        ["work_search[sort_direction]"] = filter.sort_direction,
-    }
-    return listWorks(ao3URL("/works", query), "Search request failed.")
-end
+    if filter.main_tag then
+        parameters["tag_id"] = filter.main_tag or nil
+    elseif filter.user_id then
+        parameters["user_id"] = filter.user_id
+        if filter.pseud_id then
+            parameters["user_pseud"] = filter.pseud_id
+        end
+    elseif filter.collection_id then
+        searchURL = searchURL .. "/collections/" .. filter.collection_id
+    end
 
-function AO3DownloaderClient:searchByTag(tag_name, sort_by, page_no)
-    logger.dbg("AO3Downloader.koplugin: Executing work search by tag: " .. tostring(tag_name) .. ", page no: " .. tostring(page_no))
-    local encoded_tag_name = tag_name
-        :gsub("/", "*s*")
-        :gsub("&", "*a*")
-        :gsub("%.", "*d*")
+    -- Build the query string from the parameters
+    local query = {}
+    for key, value in pairs(parameters) do
+        if value == "" then
+            table.insert(query, string.format("%s=", urlEncode(key))) -- Include empty parameters
+        elseif type(value) == "table" then
+            -- Handle nested parameters (e.g., include_work_search[character_ids][])
+            for _, subValue in ipairs(value) do
+                table.insert(query, string.format("%s=%s", urlEncode(key), urlEncode(subValue))) -- Encode [] as %5B%5D
+            end
+        else
+            table.insert(query, string.format("%s=%s", urlEncode(key), urlEncode(value)))
+        end
+    end
+    table.insert(query, "page=" .. page)
+    local queryString = table.concat(query, "&")
 
-    local url = ao3URL(T("/tags/%1/works", URL.encode(encoded_tag_name)), {
-        page = page_no or 1,
-        ["work_search[sort_column]"] = sort_by or "revised_at",
-    })
-    return listWorks(url, "Search request failed.")
+    -- Construct the full URL
+    local url = string.format("%s/%s?commit=Sort+and+Filter&%s", searchURL, filter.type, queryString)
+
+    local response_result, html_body = HTTP.get(url)
+
+    if not response_result.success then
+        return false, {
+            error = T("Failed to search AO3. Status: %1", response_result.error or response_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+
+    local searchResult = {}
+    if filter.type == "bookmarks" then
+        searchResult = AO3WebParser:parseUserBookmarks(root)
+    elseif filter.type == "works" then
+        searchResult = AO3WebParser:parseWorkSearchResults(root)
+    end
+
+    searchResult.filter = filter
+    searchResult.parameters = parameters
+    searchResult.count_suffix = "Results"
+
+    -- Grab collection metadata if searching a collection
+    if filter.collection_id and filter.type == "works" and page == 1 then
+        local meta_request_result, meta_body = HTTP.get(T("%1/collections/%2/profile", getAO3URL(), filter.collection_id))
+        if not meta_request_result.success then
+            return false, {
+                error = T("Failed to fetch collection metadata. Status: %1", meta_request_result.error or meta_request_result.status or "unknown error"),
+            }
+        end
+        local meta_root = htmlparser.parse(meta_body)
+        searchResult.cover_page = AO3WebParser:parseCollectionMeta(meta_root)
+
+        searchResult.title = "AO3 Collection"
+        searchResult.count_suffix = "Works"
+    end
+
+    return true, searchResult
 end
 
 function AO3DownloaderClient:searchForTags(search_query, tag_type)
     logger.dbg("AO3Downloader.koplugin: Executing tag search for query: " .. tostring(search_query) .. ", tag type: " .. tostring(tag_type))
     if not search_query or search_query == "" then
-        return nil, "Tag search query cannot be empty"
+        return {
+            success = false,
+            error = "Tag search query cannot be empty"
+        }
     end
 
-    local url = ao3URL("/tags/search", {
-        ["tag_search[name]"] = search_query,
-        ["tag_search[fandoms]"] = "",
-        ["tag_search[type]"] = tag_type or "Fandom",
-        ["tag_search[wrangling_status]"] = "canonical",
-        ["tag_search[sort_column]"] = "uses",
-        ["tag_search[sort_direction]"] = "desc",
-        commit = "Search Tags",
-    })
-    return parsePage(url, "HTTP tag search request failed.", AO3WebParser.parseTagSearchResults)
+    tag_type = tag_type or "Fandom"
+
+    local encoded_query = urlEncode(search_query)
+
+    local url = string.format(
+        "%s/tags/search?tag_search%%5Bname%%5D=%s&tag_search%%5Bfandoms%%5D=&tag_search%%5Btype%%5D=%s&tag_search%%5Bwrangling_status%%5D=canonical&tag_search%%5Bsort_column%%5D=uses&tag_search%%5Bsort_direction%%5D=desc&commit=Search+Tags",
+        getAO3URL(),
+        encoded_query,
+        tag_type
+    )
+
+    local request_result, body = HTTP.get(url)
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("HTTP tag search request failed. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local html_root = htmlparser.parse(body)
+
+    local fandoms = AO3WebParser:parseTagSearchResults(html_root)
+
+    return {
+        success = true,
+        result_tags = fandoms,
+    }
+
 end
 
 function AO3DownloaderClient:getWorksFromSeries(series_id, page_no)
     logger.dbg("AO3Downloader.koplugin: Fetching works from series ID: " .. tostring(series_id) .. ", page no: " .. tostring(page_no))
-    return listWorks(ao3URL(T("/series/%1", series_id), { page = page_no or 1 }), "Failed to fetch series works.")
-end
+    page_no = page_no or 1
+    local url = T("%1/series/%2?page=%3", getAO3URL(), series_id, page_no)
 
-function AO3DownloaderClient:getWorksFromCollection(collection_id, page_no)
-    logger.dbg("AO3Downloader.koplugin: Fetching works from collection ID: " .. tostring(collection_id) .. ", page no: " .. tostring(page_no))
-    return listWorks(ao3URL(T("/collections/%1/works", collection_id), { page = page_no or 1 }), "Failed to fetch collection works.")
-end
+    local request_result, html_body = HTTP.get(url)
 
-function AO3DownloaderClient:getWorksFromUserPage(username, pseud, category, fandom_id, page_no)
-    logger.dbg("AO3Downloader.koplugin: Fetching works from user page. Username: " .. tostring(username) .. ", category: " .. tostring(category) .. (fandom_id and (", fandom ID: " .. tostring(fandom_id)) or "") .. ", page no: " .. tostring(page_no))
-    local path
-    if category == "gifts" then
-        path = T("/users/%1/gifts", username)
-    else
-        path = T("/users/%1/pseuds/%2/%3", username, URL.encode(pseud), category)
+    if not request_result.success then
+        return false, {
+            error = T("Failed to fetch series works. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
     end
-    local url = ao3URL(path, { fandom_id = fandom_id, page = page_no or 1 })
 
-    local parse = category == "bookmarks" and AO3WebParser.parseUserBookmarks or AO3WebParser.parseWorkSearchResults
-    return parsePage(url, "Failed to fetch user works.", parse)
+    local root = htmlparser.parse(html_body)
+
+    local searchResult = AO3WebParser:parseSeries(root, page_no==1)
+
+    searchResult.title = "AO3 Series"
+    searchResult.count_suffix = "Works"
+
+    return true, searchResult
+end
+
+function AO3DownloaderClient:getWorksFromUserGifts(username, page_no)
+    local url = T("%1/users/%2/gifts", getAO3URL(), username)
+
+    page_no = page_no or 1
+
+    logger.dbg("AO3Downloader.koplugin: Fetching works from user gifts page. Username: " .. tostring(username) .. ", page no: " .. tostring(page_no))
+    local parameters = {["page"] = page_no}
+
+    local parameter_string = table.concat(
+        (function()
+            local parts = {}
+            for key, value in pairs(parameters) do
+                if value then
+                    table.insert(parts, string.format("%s=%s", key, value))
+                end
+            end
+            return parts
+        end)(),
+        "&"
+    )
+
+    url = url .. "?" .. parameter_string
+
+    local request_result, html_body = HTTP.get(url)
+
+    if not request_result.success then
+        return false, {
+            error = T("Failed to fetch user works. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+
+    local searchResult = AO3WebParser:parseWorkSearchResults(root)
+
+    local total_gifts_element = root:select("ul.actions > li > span.current")[1]
+    if total_gifts_element then
+        searchResult.count = tonumber(total_gifts_element:getcontent():match("Gifts%s*%((%d+)%)"))
+    end
+
+    searchResult.title = "AO3 Author Gifts"
+    searchResult.count_suffix = "Works"
+
+    return true, searchResult
+
 end
 
 function AO3DownloaderClient:getWorksFromAccountHistory(marked_for_later, page_no)
-    local session, err = requireLogin(marked_for_later and "access the marked for later list" or "access account history")
-    if not session then
-        return nil, err
+
+    local login_status = self:GetSessionStatus()
+
+    if not login_status.success or not login_status.logged_in then
+        return false, {
+            error = T("User is not logged in. Please log in to access " .. (marked_for_later and "marked for later list." or "account history.")),
+        }
     end
 
-    logger.dbg("AO3Downloader.koplugin: Fetching works from account history page. Username: " .. tostring(session.username) .. ", page no: " .. tostring(page_no))
-    local url = ao3URL(T("/users/%1/readings", session.username), {
-        show = marked_for_later and "to-read" or "",
-        page = page_no or 1,
-    })
-    return parsePage(url, "Failed to fetch account history.", AO3WebParser.parseAccountHistory)
+    local username = login_status.username
+
+    local url
+
+    url = T("%1/users/%2/readings", getAO3URL(), username)
+
+    page_no = page_no or 1
+
+    logger.dbg("AO3Downloader.koplugin: Fetching works from account history page. Username: " .. tostring(username) .. ", page no: " .. tostring(page_no))
+    local parameters = {["show"] = marked_for_later and "to-read" or "",["page"] = page_no}
+
+    local parameter_string = table.concat(
+        (function()
+            local parts = {}
+            for key, value in pairs(parameters) do
+                if value then
+                    table.insert(parts, string.format("%s=%s", key, value))
+                end
+            end
+            return parts
+        end)(),
+        "&"
+    )
+
+    url = url .. "?" .. parameter_string
+
+    local request_result, html_body = HTTP.get(url)
+
+    if not request_result.success then
+        return false, {
+            error = T("Failed to fetch account history. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+
+    local searchResult = AO3WebParser:parseAccountHistory(root)
+
+    searchResult.title = marked_for_later and "AO3 Account Marked For Later" or "AO3 Account History"
+
+    return true, searchResult
+
 end
 
 function AO3DownloaderClient:getUserSeries(username, pseud, page_no)
+    page_no = page_no or 1
     logger.dbg("AO3Downloader.koplugin: Fetching series for user: " .. tostring(username) .. ", page no: " .. tostring(page_no))
-    return parsePage(ao3URL(T("/users/%1/pseuds/%2/series", username, URL.encode(pseud)), { page = page_no or 1 }),
-        "Failed to fetch user series.", AO3WebParser.parseUserSeriesPage)
+    local url = T("%1/users/%2/pseuds/%3/series?page=%4", getAO3URL(), username, pseud, page_no)
+
+    local request_result, html_body = HTTP.get(url)
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch user series. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+
+    local series = AO3WebParser:parseUserSeriesPage(root)
+
+    return {
+        success = true,
+        series = series,
+    }
 end
 
 function AO3DownloaderClient:getUserCollections(username, page_no)
+    page_no = page_no or 1
     logger.dbg("AO3Downloader.koplugin: Fetching collections for user: " .. tostring(username) .. ", page no: " .. tostring(page_no))
-    return parsePage(ao3URL(T("/users/%1/collections", username), { page = page_no or 1 }),
-        "Failed to fetch user collections.", AO3WebParser.parseUserCollectionsPage)
+    local url = T("%1/users/%2/collections?page=%3", getAO3URL(), username, page_no)
+
+    local request_result, html_body = HTTP.get(url)
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch user collections. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+
+    local collections = AO3WebParser:parseUserCollectionsPage(root)
+
+    return {
+        success = true,
+        collections = collections,
+    }
 end
 
 function AO3DownloaderClient:getUserData(username, pseud)
-    local user_data, err = parsePage(ao3URL(T("/users/%1/pseuds/%2", username, URL.encode(pseud))),
-        "Failed to fetch user data.", AO3WebParser.parseUserPage, { not_found = T("User '%1' not found.", username) })
-    if user_data then
-        user_data.username = username
+    local url = T("%1/users/%2/pseuds/%3", getAO3URL(),username, pseud)
+
+    local request_result, html_body = HTTP.get(url)
+
+    if request_result.status == 404 then
+        return {
+            success = false,
+            error = T("User '%1' not found.", username),
+        }
     end
-    return user_data, err
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch user data. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+    local user_data = AO3WebParser:parseUserPage(root)
+    user_data.username = username
+
+    return {
+        success = true,
+        user_data = user_data,
+    }
+
 end
 
 function AO3DownloaderClient:getUserPseuds(username)
-    return parsePage(ao3URL(T("/users/%1/pseuds", username)),
-        "Failed to fetch user pseuds.", AO3WebParser.parseUserPseuds, { not_found = T("User '%1' not found.", username) })
+    local url = T("%1/users/%2/pseuds", getAO3URL(), username)
+
+    local request_result, html_body = HTTP.get(url)
+
+    if request_result.status == 404 then
+        return {
+            success = false,
+            error = T("User '%1' not found.", username),
+        }
+    end
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch user pseuds. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+    local pseuds = AO3WebParser:parseUserPseuds(root)
+
+    return {
+        success = true,
+        pseuds = pseuds,
+    }
 end
 
 function AO3DownloaderClient:getAccountPseudID(username)
-    local pseud_id, err = parsePage(ao3URL(T("/users/%1/pseuds/%1/edit", username)),
-        "Failed to fetch account pseud ID.", AO3WebParser.parseAccountPseudID,
-        { not_found = T("Pseud edit page for '%1' not found.", username) })
-    if pseud_id == false then
-        return nil, "Failed to parse account pseud ID"
+    local url = T("%1/users/%2/pseuds/%2/edit", getAO3URL(), username)
+
+    local request_result, html_body = HTTP.get(url)
+
+    if request_result.status == 404 then
+        return {
+            success = false,
+            error = T("Pseud edit page for '%1' not found.", username),
+        }
     end
-    return pseud_id, err
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch accound pseud ID. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local root = htmlparser.parse(html_body)
+    local pseud_id = AO3WebParser:parseAccountPseudID(root)
+
+    if not pseud_id then
+        return {
+            success = false,
+            error = T("Failed to parse accound pseud ID"),
+        }
+    end
+
+    return {
+        success = true,
+        pseud_id = pseud_id,
+    }
 end
 
 function AO3DownloaderClient:searchForUsers(search_query, page_no)
     logger.dbg("AO3Downloader.koplugin: Executing user search for query: " .. tostring(search_query) .. ", page no: " .. tostring(page_no))
     if not search_query or search_query == "" then
-        return nil, "User search query cannot be empty"
+        return {
+            success = false,
+            error = "User search query cannot be empty"
+        }
     end
 
-    local url = ao3URL("/people/search", {
-        ["people_search[query]"] = search_query,
-        page = page_no or 1,
-    })
-    return parsePage(url, "HTTP user search request failed.", AO3WebParser.parseUserSearchResults)
+    page_no = page_no or 1
+
+    local encoded_query = urlEncode(search_query)
+
+    local url = string.format(
+        "%s/people/search?people_search%%5Bquery%%5D=%s&page=%d",
+        getAO3URL(),
+        encoded_query,
+        page_no
+    )
+
+    local request_result, body = HTTP.get(url)
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("HTTP user search request failed. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local html_root = htmlparser.parse(body)
+
+    local users = AO3WebParser:parseUserSearchResults(html_root)
+
+    return {
+        success = true,
+        result_users = users,
+    }
 end
 
 function AO3DownloaderClient:searchForCollections(search_query)
     logger.dbg("AO3Downloader.koplugin: Executing collection search for query: " .. tostring(search_query))
-    if not search_query or search_query == "" then
-        return nil, "Collection search query cannot be empty"
+    if (not search_query or search_query == "") then
+        return {
+            success = false,
+            error = "Collection search query cannot be empty"
+        }
     end
 
-    local url = ao3URL("/autocomplete/collection_title", { term = search_query })
-    return getJSON(url, "HTTP collection search request failed.")
+    local encoded_query = urlEncode(search_query)
+
+    local url = string.format(
+        "%s/autocomplete/collection_title?term=%s",
+        getAO3URL(),
+        encoded_query
+    )
+
+    local headers = {
+        ["Accept"] = "application/json, text/javascript, */*; q=0.01",
+        ["X-Requested-With"] = "XMLHttpRequest",
+    }
+
+    local request_result, results = HTTP.get(url, { headers = headers })
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("HTTP collection search request failed. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local collection_results = json.decode(results)
+
+    if type(collection_results) ~= "table" then
+        return {
+            success = false,
+            error = T("Failed to parse collection search results."),
+        }
+    end
+
+    return {
+        success = true,
+        collections = collection_results,
+    }
+
 end
 
 function AO3DownloaderClient:kudosWork(work_id)
     logger.dbg("AO3Downloader.koplugin: Sending kudos to work. Work ID: " .. tostring(work_id))
-    local session, err = requireLoginToken("kudos works")
-    if not session then
-        return nil, err
+    local login_status = self:GetSessionStatus()
+    if not login_status.success then
+        return {
+            success = false,
+            error = T("Failed to check login status: %1", login_status.error or "unknown error"),
+        }
     end
 
-    local result
-    result, err = postAction(ao3URL("/kudos.js"), {
-        ["authenticity_token"] = session.token,
+    if not login_status.logged_in then
+        return {
+            success = false,
+            error = T("User must be logged in to kudos works."),
+        }
+    end
+
+    local authenticity_token_request = self:requestAO3Token()
+
+    if not authenticity_token_request.success then
+        return {
+            success = false,
+            error = T("Failed to retrieve AO3 token for kudos: %1", authenticity_token_request.error or "unknown error"),
+        }
+    end
+
+    local authenticity_token = authenticity_token_request.token
+
+    local kudos_url = T("%1/kudos.js", getAO3URL())
+
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+    }
+
+    local form_data = encodeForm({
+        ["authenticity_token"] = authenticity_token,
         ["kudo[commentable_id]"] = tostring(work_id),
         ["kudo[commentable_type]"] = "Work",
-    }, { 201, 422 }, "Failed to kudos work.")
-    if not result then
-        return nil, err
+    })
+
+    local request_result = HTTP.post(kudos_url, form_data, { headers = headers })
+
+    if request_result.status == 201 then
+        return {
+            success = true,
+        }
     end
-    if result.status == 422 then
-        return nil, "You have already left kudos here. :)"
+
+    if request_result.status == 422 then
+        return {
+            success = false,
+            error = T("You have already left kudos here. :)"),
+        }
     end
-    return true
+
+    return {
+        success = false,
+        error = T("Failed to kudos work. Status: %1", request_result.error or request_result.status or "unknown error"),
+    }
 end
 
 function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id)
     logger.dbg("AO3Downloader.koplugin: Posting comment on work. Work ID: " .. tostring(work_id) .. ", chapter ID: " .. tostring(chapter_id))
 
     if not comment_content or comment_content == "" then
-        return nil, "Comment content cannot be empty."
+        return {
+            success = false,
+            error = T("Comment content cannot be empty."),
+        }
     end
+
     if comment_content:len() > 10000 then
-        return nil, "Comment content exceeds maximum length of 10,000 characters."
+        return {
+            success = false,
+            error = T("Comment content exceeds maximum length of 10,000 characters."),
+        }
     end
 
-    local session, err = requireLogin("comment on works")
-    if not session then
-        return nil, err
+    local login_status = self:GetSessionStatus()
+    if not login_status.success then
+        return {
+            success = false,
+            error = T("Failed to check login status: %1", login_status.error or "unknown error"),
+        }
     end
 
-    local comment_url = chapter_id and ao3URL(T("/chapters/%1/comments", chapter_id))
-        or ao3URL(T("/works/%1/comments", work_id))
-
-    local root
-    root, err = getPage(comment_url, "Failed to fetch comment form.", { cookies = { ["view_adult"] = "true" } })
-    if not root then
-        return nil, err
+    if not login_status.logged_in then
+        return {
+            success = false,
+            error = T("User must be logged in to comment on works."),
+        }
     end
 
-    local form = root:select("#comment_for_" .. (chapter_id or work_id))[1]
+    local comment_url = getAO3URL()
+        .. ((chapter_id and ("/chapters/" .. chapter_id)) or ("/works/" .. work_id))
+        .. "/comments"
+
+    local request_result, body = HTTP.get(comment_url, { cookies = { ["view_adult"] = "true"} })
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch comment comment form. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
+    end
+
+    local html_root = htmlparser.parse(body)
+
+    local form = html_root:select("#comment_for_" .. (chapter_id or work_id))[1]
     local token_input = form and form:select("[name='authenticity_token']")[1]
     local pseud_input = form and form:select("[name='comment[pseud_id]']")[1]
-    if not token_input or not pseud_input then
-        return nil, "Failed to retrieve necessary tokens for commenting from comment form."
+    local authenticity_token = token_input and token_input.attributes.value
+    local pseud_id = pseud_input and pseud_input.attributes.value
+
+    if not authenticity_token or not pseud_id then
+        return {
+            success = false,
+            error = T("Failed to retrieve necessary tokens for commenting from comment form."),
+        }
     end
 
-    local result
-    result, err = postAction(comment_url, {
-        ["authenticity_token"] = token_input.attributes["value"],
-        ["comment[pseud_id]"] = pseud_input.attributes["value"],
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+        ["Referer"] = comment_url,
+    }
+
+    local custom_cookies = {
+        ["user_credentials"] = "1",
+        ["view_adult"] = "true",
+    }
+
+    local form_data  = encodeForm({
+        ["authenticity_token"] = authenticity_token,
+        ["comment[pseud_id]"] = pseud_id,
         ["comment[comment_content]"] = comment_content,
         ["controller_name"] = "comments",
         ["commit"] = "Comment",
-    }, { 200, 201, 302 }, "Failed to post comment.", {
-        headers = { ["Referer"] = comment_url },
-        cookies = { ["user_credentials"] = "1", ["view_adult"] = "true" },
     })
-    return result and true, err
-end
 
--- later_or_read: true marks as read, false marks for later.
-function AO3DownloaderClient:markForLaterWork(work_id, later_or_read)
-    logger.dbg("AO3Downloader.koplugin: Marking work. Work ID: " .. tostring(work_id))
-    local session, err = requireLoginToken("mark work")
-    if not session then
-        return nil, err
+    request_result = HTTP.post(comment_url, form_data, { headers = headers, cookies = custom_cookies })
+
+    if not request_result.success then
+        return {
+            success = false,
+            error = T("Failed to post comment. Status: %1", request_result.error or request_result.status or "unknown error"),
+        }
     end
 
-    local url = ao3URL(T("/works/%1/%2", work_id, later_or_read and "mark_as_read" or "mark_for_later"))
-    local result
-    result, err = postAction(url, {
-        ["authenticity_token"] = session.token,
-        ["_method"] = "patch",
-    }, { 302 }, "Failed to mark work.")
-    return result and true, err
+    if request_result.response == 1 then
+        return {
+            success = true,
+        }
+    end
+
+    return {
+        success = false;
+        error = T("Failed to post comment. Status: %1", request_result.error or request_result.status or "unknown error"),
+    }
+end
+
+function AO3DownloaderClient:markForLaterWork(work_id, later_or_read)
+    logger.dbg("AO3Downloader.koplugin: Marking work. Work ID: " .. tostring(work_id))
+    local login_status = self:GetSessionStatus()
+    if not login_status.success then
+        return {
+            success = false,
+            error = T("Failed to check login status: %1", login_status.error or "unknown error"),
+        }
+    end
+
+    if not login_status.logged_in then
+        return {
+            success = false,
+            error = T("User must be logged in to mark work."),
+        }
+    end
+
+    local authenticity_token_request = self:requestAO3Token()
+
+    if not authenticity_token_request.success then
+        return {
+            success = false,
+            error = T("Failed to retrieve AO3 token for marking work: %1", authenticity_token_request.error or "unknown error"),
+        }
+    end
+
+    local authenticity_token = authenticity_token_request.token
+
+    -- Mark As Read True, Mark For Later False
+    local kudos_url = T("%1/works/%2/%3", getAO3URL(), work_id, later_or_read and "mark_as_read" or "mark_for_later")
+
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+    }
+
+    local form_data = encodeForm({
+        ["authenticity_token"] = authenticity_token,
+        ["_method"] = "patch"
+    })
+
+    local request_result = HTTP.post(kudos_url, form_data, { headers = headers })
+
+    if request_result.status == 302 then
+        return {
+            success = true,
+        }
+    end
+
+    return {
+        success = false,
+        error = T("Failed to mark work. Status: %1", request_result.error or request_result.status or "unknown error"),
+    }
 end
 
 function AO3DownloaderClient:setWorkSubscription(work_id, subscription_id)
     logger.dbg("AO3Downloader.koplugin: Setting subscription. Work ID: " .. tostring(work_id))
-    local session, err = requireLoginToken("subscribe")
-    if not session then
-        return nil, err
+
+    local login_status = self:GetSessionStatus()
+    if not login_status.success then
+        return {
+            success = false,
+            error = T("Failed to check login status: %1", login_status.error or "unknown error"),
+        }
     end
 
-    local url = ao3URL(T("/users/%1/subscriptions", session.username))
-    local form = {
-        ["authenticity_token"] = session.token,
-        ["subscription[subscribable_id]"] = tostring(work_id),
-        ["subscription[subscribable_type]"] = "Work",
+    if not login_status.logged_in then
+        return {
+            success = false,
+            error = T("User must be logged in to subscribe."),
+        }
+    end
+
+    local token_request = self:requestAO3Token()
+    if not token_request.success then
+        return {
+            success = false,
+            error = T("Failed to retrieve AO3 token: %1", token_request.error or "unknown error"),
+        }
+    end
+
+    local authenticity_token = token_request.token
+
+    local url
+    local form
+
+    if not subscription_id then
+        url = T("%1/users/%2/subscriptions", getAO3URL(), login_status.username)
+
+        form = encodeForm({
+            ["authenticity_token"] = authenticity_token,
+            ["subscription[subscribable_id]"] = tostring(work_id),
+            ["subscription[subscribable_type]"] = "Work",
+        })
+    else
+        if not subscription_id then
+            return {
+                success = false,
+                error = T("Subscription ID required to unsubscribe."),
+            }
+        end
+
+        url = T("%1/users/%2/subscriptions/%3",
+            getAO3URL(),
+            login_status.username,
+            subscription_id
+        )
+
+        form = encodeForm({
+            ["authenticity_token"] = authenticity_token,
+            ["_method"] = "delete",
+            ["subscription[subscribable_id]"] = tostring(work_id),
+            ["subscription[subscribable_type]"] = "Work",
+        })
+    end
+
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8",
+        ["Accept"] = "application/json, text/javascript, */*; q=0.01",
+        ["X-Requested-With"] = "XMLHttpRequest",
+        ["X-CSRF-Token"] = authenticity_token,
     }
-    if subscription_id then
-        url = url .. "/" .. subscription_id
-        form["_method"] = "delete"
+
+    local result, response_text = HTTP.post(url, form, { headers = headers })
+
+    if result.status == 201 then
+        local decoded = json.decode(response_text)
+
+        if type(decoded) == "table" and decoded.item_id then
+            return {
+                success = true,
+                subscription_id = tostring(decoded.item_id),
+            }
+        end
+
+        return {
+            success = true,
+        }
+    end
+    if result.status == 302 or result.status == 200 then
+        return {
+            success = true
+        }
     end
 
-    local result, body = postAction(url, form, { 201, 302, 200 }, "Failed to update subscription.",
-        { json = true, headers = { ["X-CSRF-Token"] = session.token } })
-    if not result then
-        return nil, body
-    end
-
-    local decoded = result.status == 201 and json.decode(body)
-    return { subscription_id = decoded and tostring(decoded.item_id) or nil }
+    return {
+        success = false,
+        error = T("Failed to update subscription. Status: %1", result.error or result.status or "unknown error"),
+    }
 end
 
 function AO3DownloaderClient:getUsersWorkBookmark(work_id)
     logger.dbg("AO3Downloader.koplugin: Fetching bookmark for work. Work ID: " .. tostring(work_id))
-    local session, err = requireLogin("fetch bookmarks")
-    if not session then
-        return nil, err
+
+    local login_status = self:GetSessionStatus()
+    if not login_status.success then
+        return {
+            success = false,
+            error = T("Failed to check login status: %1", login_status.error or "unknown error"),
+        }
     end
 
-    local work_root
-    work_root, err = getPage(ao3URL(T("/works/%1/bookmarks", work_id)), "Failed to fetch bookmark.")
-    if not work_root then
-        return nil, err
+    if not login_status.logged_in then
+        return {
+            success = false,
+            error = T("User must be logged in to fetch bookmarks."),
+        }
     end
 
-    local trigger = work_root:select("a.bookmark_form_trigger_for_" .. work_id)[1]
-    if not trigger then
-        return nil, T("Bookmark button not found for work ID: %1", work_id)
-    end
-    if trigger:getcontent() ~= "Edit Bookmark" then
-        return {}
+    local url = T("%1/works/%2/bookmarks", getAO3URL(), work_id)
+
+    local result, html_body = HTTP.get(url)
+
+    if not result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch bookmark. Status: %1", result.error or result.status or "unknown error"),
+        }
     end
 
-    local href = trigger.attributes["href"]
-    local data
-    data, err = parsePage(ao3URL(href), "Failed to fetch bookmark form.", AO3WebParser.parseUsersWorkBookmark)
-    if not data then
-        return nil, err
+    local root = htmlparser.parse(html_body)
+
+    local bookmark_trigger_button = root:select("a.bookmark_form_trigger_for_" .. work_id)[1]
+    local href = bookmark_trigger_button and bookmark_trigger_button.attributes.href
+    local bookmark_id = href and href:match("/bookmarks/(%d+)/edit")
+    if not bookmark_id then
+        return {
+            success = false,
+            error = T("Bookmark not found from this user for work ID: %1", work_id),
+        }
     end
-    return { bookmark_id = href:match("/bookmarks/(%d+)/edit"), data = data }
+
+    local bookmark_form_url = socket_url.absolute(url, href)
+
+    result, html_body = HTTP.get(bookmark_form_url)
+
+    if not result.success then
+        return {
+            success = false,
+            error = T("Failed to fetch bookmark form. Status: %1", result.error or result.status or "unknown error"),
+        }
+    end
+
+    root = htmlparser.parse(html_body)
+
+    local bookmark_data = AO3WebParser:parseUsersWorkBookmark(root)
+
+    return {
+        success = true,
+        bookmark_data = bookmark_data,
+        bookmark_id = bookmark_id,
+    }
 end
 
 function AO3DownloaderClient:updateBookmark(work_id, bookmark_id, notes, tags, collections, private, rec)
     logger.dbg("AO3Downloader.koplugin: Updating bookmark. Work ID: " .. tostring(work_id))
-    local session, err = requireLoginToken("edit bookmarks")
-    if not session then
-        return nil, err
+
+    local login_status = self:GetSessionStatus()
+    if not login_status.success then
+        return {
+            success = false,
+            error = T("Failed to check login status: %1", login_status.error or "unknown error"),
+        }
     end
 
+    if not login_status.logged_in then
+        return {
+            success = false,
+            error = T("User must be logged in to edit bookmarks."),
+        }
+    end
+
+    local token_request = self:requestAO3Token()
+    if not token_request.success then
+        return {
+            success = false,
+            error = T("Failed to retrieve AO3 token: %1", token_request.error or "unknown error"),
+        }
+    end
+
+    local authenticity_token = token_request.token
+
     local url
-    local form = {
-        ["authenticity_token"] = session.token,
+    local form_data = {
+        ["authenticity_token"] = authenticity_token,
         ["bookmark[bookmarker_notes]"] = notes or "",
         ["bookmark[tag_string]"] = tags or "",
         ["bookmark[collection_names]"] = collections or "",
@@ -559,48 +1266,113 @@ function AO3DownloaderClient:updateBookmark(work_id, bookmark_id, notes, tags, c
     }
 
     if bookmark_id then
-        url = ao3URL(T("/bookmarks/%1", bookmark_id))
-        form["_method"] = "put"
-        form["commit"] = "Update"
+        url = T("%1/bookmarks/%2", getAO3URL(), bookmark_id)
+        form_data["_method"] = "put"
+        form_data["commit"] = "Update"
     else
-        url = ao3URL(T("/works/%1/bookmarks", work_id))
-        form["commit"] = "Create"
-        local pseud_id
-        pseud_id, err = self:getAccountPseudID(session.username)
-        if not pseud_id then
-            return nil, T("Error: %1", err)
+        url = T("%1/works/%2/bookmarks", getAO3URL(), work_id)
+        form_data["commit"] = "Create"
+
+        local pseud_result = AO3DownloaderClient:getAccountPseudID(login_status.username)
+
+        if not pseud_result.success then
+            return {
+                success = false,
+                error = T("Error: %1", pseud_result.error)
+            }
         end
-        form["bookmark[pseud_id]"] = tostring(pseud_id)
+
+        form_data["bookmark[pseud_id]"] = tostring(pseud_result.pseud_id)
     end
 
-    local result, body = postAction(url, form, { 302, 200 }, "Failed to update bookmark.",
-        { headers = { ["X-CSRF-Token"] = session.token } })
-    if not result then
-        return nil, body
+    local form = encodeForm(form_data)
+
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8",
+        ["X-CSRF-Token"] = authenticity_token,
+    }
+
+    local result, body_content = HTTP.post(url, form, { headers = headers })
+
+    if result.status == 302 or result.status == 200 then
+        local root = htmlparser.parse(body_content)
+
+        local error_element = root:select("div#error")[1]
+        if error_element then
+            local error_message = AO3WebParser.unescapeText(error_element:getcontent():gsub("<[^>]+>", ""))
+
+            return {
+                success = false,
+                error = T("Failed to update bookmark. Error message: %1", error_message or "unknown error"),
+            }
+        end
+
+        local location = result.response_headers and result.response_headers.location
+        return {
+            success = true,
+            bookmark_id = location and location:match("/bookmarks/(%d+)") or bookmark_id,
+        }
     end
 
-    local error_message = AO3WebParser.parseFormError(htmlparser.parse(body))
-    if error_message then
-        return nil, T("Failed to update bookmark. Error message: %1", error_message)
-    end
-
-    local location = result.response_headers and result.response_headers["location"]
-    return { bookmark_id = location and location:match("/bookmarks/(%d+)") }
+    return {
+        success = false,
+        error = T("Failed to update bookmark. Status: %1", result.error or result.status or "unknown error"),
+    }
 end
 
 function AO3DownloaderClient:deleteBookmark(bookmark_id)
     logger.dbg("AO3Downloader.koplugin: Deleting bookmark. Bookmark ID: " .. tostring(bookmark_id))
-    local session, err = requireLoginToken("delete bookmarks")
-    if not session then
-        return nil, err
+
+    local login_status = self:GetSessionStatus()
+    if not login_status.success then
+        return {
+            success = false,
+            error = T("Failed to check login status: %1", login_status.error or "unknown error"),
+        }
     end
 
-    local result
-    result, err = postAction(ao3URL(T("/bookmarks/%1", bookmark_id)), {
-        ["authenticity_token"] = session.token,
-        ["_method"] = "delete",
-    }, { 302 }, "Failed to delete bookmark.", { headers = { ["X-CSRF-Token"] = session.token } })
-    return result and true, err
+    if not login_status.logged_in then
+        return {
+            success = false,
+            error = T("User must be logged in to delete bookmarks."),
+        }
+    end
+
+    local token_request = self:requestAO3Token()
+    if not token_request.success then
+        return {
+            success = false,
+            error = T("Failed to retrieve AO3 token: %1", token_request.error or "unknown error"),
+        }
+    end
+
+    local authenticity_token = token_request.token
+
+    local url = T("%1/bookmarks/%2", getAO3URL(), bookmark_id)
+    local form_data = {
+        ["authenticity_token"] = authenticity_token,
+        ["_method"] = "delete"
+    }
+
+    local form = encodeForm(form_data)
+
+    local headers = {
+        ["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8",
+        ["X-CSRF-Token"] = authenticity_token,
+    }
+
+    local result = HTTP.post(url, form, { headers = headers })
+
+    if result.status == 302 then
+        return {
+            success = true,
+        }
+    end
+
+    return {
+        success = false,
+        error = T("Failed to update bookmark. Status: %1", result.error or result.status or "unknown error"),
+    }
 end
 
 return AO3DownloaderClient

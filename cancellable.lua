@@ -1,5 +1,3 @@
--- Network actions under a Cancel dialog, one at a time. run/wrap return before the action ends,
--- so an action reports its outcome through callbacks, not return values.
 local ButtonDialog = require("ui/widget/buttondialog")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
@@ -9,7 +7,16 @@ local Cancellable = {
     CANCELLED = {},
 }
 
-local widget -- dialog of the running action, if any
+local widget
+local action_coroutine
+
+function Cancellable.isBusy()
+    return widget ~= nil
+end
+
+function Cancellable.isActive()
+    return widget ~= nil and coroutine.running() == action_coroutine
+end
 
 function Cancellable.run(text, fn)
     if widget then
@@ -33,8 +40,6 @@ function Cancellable.run(text, fn)
                 callback = function()
                     cancelled = true
                     UIManager:close(dialog)
-                    -- Trapper sets dismiss_callback per Cancellable.call and never clears it; still safe,
-                    -- because taps are only dispatched while a call is yielding, so it's always current
                     if dialog.dismiss_callback then
                         dialog.dismiss_callback()
                     end
@@ -44,11 +49,12 @@ function Cancellable.run(text, fn)
         UIManager:show(dialog)
         UIManager:forceRePaint()
         widget = dialog
-        -- traceback taken before unwinding, so Trapper's log points at the real error
+        action_coroutine = coroutine.running()
         local ok, err = xpcall(fn, function(e)
             return e == Cancellable.CANCELLED and e or debug.traceback(e)
         end)
         widget = nil
+        action_coroutine = nil
         if not cancelled then
             UIManager:close(dialog)
         end
@@ -67,13 +73,13 @@ function Cancellable.wrap(text, fn)
     end
 end
 
--- Runs fn in a subprocess the Cancel dialog can kill. Only fn's first two
--- return values come back; capture more here if a caller ever needs them.
 function Cancellable.call(fn)
-    if not widget then
+    if not Cancellable.isActive() then
         error("AO3Downloader.koplugin: request outside Cancellable.run", 2)
     end
-    local completed, a, b = Trapper:dismissableRunInSubprocess(fn, widget)
+    local dialog = widget
+    local completed, a, b = Trapper:dismissableRunInSubprocess(fn, dialog)
+    dialog.dismiss_callback = nil
     if not completed then
         error(Cancellable.CANCELLED, 0)
     end

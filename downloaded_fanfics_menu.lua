@@ -4,40 +4,61 @@ local TextViewer = require("ui/widget/textviewer")
 local util = require("util")
 local logger = require("logger")
 local DownloadedFanfics = require("downloaded_fanfics")
+local FanficReader = require("fanfic_reader")
+local FanficBrowser = require("fanficbrowser")
 local _ = require("gettext")
 local FFIUtil = require("ffi/util")
 local T = FFIUtil.template
 local UIManager = require("ui/uimanager")
 local Config = require("fanfic_config")
-local FanficActions = require("fanfic_actions")
+local AO3Manager = require("AO3_manager")
 
 local DownloadedFanficsMenu = {}
 
-local function isComplete(chapters)
-    local count, total = chapters:gsub(",", ""):match("^(%d+)/(%d+)$")
-    return count ~= nil and tonumber(count) >= tonumber(total)
+-- Helper function to normalize a field to always be a table
+local function normalizeField(field)
+    if type(field) == "string" then
+        -- Split the string by commas and trim whitespace
+        local result = {}
+        for item in string.gmatch(field, "([^,]+)") do
+            table.insert(result, util.trim(item))
+        end
+        return result
+    elseif type(field) == "table" then
+        return field -- Already a table
+    else
+        return {}    -- Default to an empty table
+    end
 end
 
-local function formatFanficTitle(fanfic)
+function DownloadedFanficsMenu:formatFanficTitle(fanfic)
     local fanfic_read = true
     local first_unread_chapter = nil
     local unread_count = 0
     if fanfic.chapter_data and #fanfic.chapter_data > 0 then
-        for index, chapter in ipairs(fanfic.chapter_data) do
-            if not chapter.read then
-                fanfic_read = false
-                unread_count = unread_count + 1
-                first_unread_chapter = first_unread_chapter or index
-            end
+        for index, chapter in pairs(fanfic.chapter_data) do
+                if not chapter.read then
+                    fanfic_read = false
+                    unread_count = unread_count + 1
+                    first_unread_chapter = first_unread_chapter or index
+                end
         end
     else
         fanfic_read = fanfic.read or false
     end
 
+    local chapter_count, chapter_total = fanfic.chapters:match("([^//]+)/([^//]+)")
+    local fanfic_complete = true
+    if string.find(fanfic.chapters, "?") or chapter_count < chapter_total then
+        fanfic_complete = false
+    end
+
     local prefix = "  "
-    if fanfic_read then
-        prefix = isComplete(fanfic.chapters) and "✓" or "="
-    elseif (first_unread_chapter or 0) > 1 then
+    if fanfic_read and (not fanfic_complete) then
+        prefix = "=" 
+    elseif fanfic_read and fanfic_complete then
+        prefix = "✓"
+    elseif (not fanfic_read) and (first_unread_chapter or 0) > 1 then
         if Config:readSetting("show_current_chapter", true) then
             prefix = "⛉" .. tostring(first_unread_chapter)
         else
@@ -48,6 +69,7 @@ local function formatFanficTitle(fanfic)
 end
 
 function DownloadedFanficsMenu:show(parentMenu)
+
     local function refreshDownloadMenu()
         local downloaded_fanfics = DownloadedFanfics.getAll()
         if next(downloaded_fanfics) == nil then
@@ -57,11 +79,21 @@ function DownloadedFanficsMenu:show(parentMenu)
             return
         end
 
+        -- Normalize relationships, characters, and tags for each fanfic
+        for _, fanfic in pairs(downloaded_fanfics) do
+            fanfic.relationships = normalizeField(fanfic.relationships)
+            fanfic.characters = normalizeField(fanfic.characters)
+            fanfic.tags = normalizeField(fanfic.tags)
+        end
+
         -- Group fanfics by fandom and track the most recent `last_accessed` timestamp
         local fandom_groups = {}
         local fandom_last_accessed = {}
         for __, fanfic in pairs(downloaded_fanfics) do
-            local fandoms = #fanfic.fandoms > 0 and fanfic.fandoms or { _("Unknown Fandom") }
+            local fandoms = normalizeField(fanfic.fandoms)
+            if #fandoms == 0 then
+                fandoms = { _("Unknown Fandom") }
+            end
             for __, fandom in pairs(fandoms) do
                 if not fandom_groups[fandom] then
                     fandom_groups[fandom] = {}
@@ -103,7 +135,7 @@ function DownloadedFanficsMenu:show(parentMenu)
                     local fandom_fanfic_count = #fanfics
                     for __, fanfic in pairs(fanfics) do
                         table.insert(submenu_items, {
-                            text = formatFanficTitle(fanfic),
+                            text = self:formatFanficTitle(fanfic),
                             id = fanfic.id,
                             callback = function()
                                 -- Show options for the fanfic
@@ -118,7 +150,12 @@ function DownloadedFanficsMenu:show(parentMenu)
                                             DownloadedFanfics.update(fanfic)
 
                                             UIManager:close(dialog)
-                                            FanficActions.openReader(fanfic.path, fanfic)
+
+                                            FanficReader:show({
+                                                fanfic = fanfic,
+                                                chapter_opening_at = nil,
+                                            })
+
                                         end,
                                     },
                                 }
@@ -132,7 +169,10 @@ function DownloadedFanficsMenu:show(parentMenu)
                                             DownloadedFanfics.update(fanfic)
 
                                             UIManager:close(dialog)
-                                            DownloadedFanficsMenu:showFanficChapterSelect(fanfic, parentMenu)
+                                            DownloadedFanficsMenu:showFanficChapterSelect(
+                                                fanfic,
+                                                parentMenu
+                                            )
                                         end,
                                     })
                                 end
@@ -145,60 +185,18 @@ function DownloadedFanficsMenu:show(parentMenu)
                                             {
                                                 text = _("Update"),
                                                 callback = function()
-                                                    FanficActions.updateWork(fanfic)
                                                     UIManager:close(dialog)
+                                                    AO3Manager:UpdateFanfic(fanfic)
                                                 end,
                                             },
                                             {
                                                 text = _("View Details"),
                                                 callback = function()
                                                     -- Show detailed information
-                                                    local details = string.format(
-                                                        "Fandoms: %s\n\nStatus: %s \nChapters: %s\nPublished: %s\nUpdated: %s\nAuthor: %s\n\nSummary:\n%s\n\nRating: %s\nCategory: %s\n\nTags:\nWarnings:\n%s\n\nRelationships:\n%s\n\nCharacters:\n%s\n\nOther Tags:\n%s\n\nBookmarked: %s\nMarked for Later: %s\nSubscribed: %s\n\nStats: \nWords: %s \nHits: %s\nKudos: %s\nBookmarks: %s\nComments: %s",
-                                                        (
-                                                            #fanfic.fandoms > 0 and table.concat(fanfic.fandoms, ", ")
-                                                            or "No fandoms available"
-                                                        ),
-                                                        fanfic.iswip or "Unknown",
-                                                        fanfic.chapters or "Unknown",
-                                                        fanfic.published or "Unknown",
-                                                        fanfic.updated or "Unknown",
-                                                        fanfic.author or "Unknown",
-                                                        fanfic.summary or "No summary available",
-                                                        fanfic.rating or "Unknown",
-                                                        fanfic.category or "Unknown",
-                                                        (
-                                                            #fanfic.warnings > 0 and table.concat(fanfic.warnings, ", ")
-                                                            or "No warnings available"
-                                                        ),
-                                                        (
-                                                            #fanfic.relationships > 0
-                                                            and table.concat(fanfic.relationships, ", ")
-                                                            or "No relationships available"
-                                                        ),
-                                                        (
-                                                            #fanfic.characters > 0
-                                                            and table.concat(fanfic.characters, ", ")
-                                                            or "No characters available"
-                                                        ),
-                                                        (
-                                                            #fanfic.tags > 0 and table.concat(fanfic.tags, ", ")
-                                                            or "No tags available"
-                                                        ),
-                                                        fanfic.bookmarkID and "Yes (" .. tostring(fanfic.bookmarkID) ..")" or "No",
-                                                        fanfic.markedForLater and "Yes" or "No",
-                                                        fanfic.subscriptionID and "Yes (" .. fanfic.subscriptionID ..")" or "No",
-                                                        fanfic.wordcount or "Unknown",
-                                                        fanfic.hits or "0",
-                                                        fanfic.kudos or "0",
-                                                        fanfic.bookmarks or "0",
-                                                        fanfic.comments or "0"
-                                                    )
-                                                    UIManager:show(TextViewer:new({
-                                                        title = fanfic.title,
-                                                        text = details,
-                                                    }))
-                                                    UIManager:close(dialog)
+                                                    FanficBrowser:show({
+                                                        title = "AO3 Work Details",
+                                                        works = {fanfic}
+                                                    })
                                                 end,
                                             },
                                         },
@@ -325,7 +323,10 @@ function DownloadedFanficsMenu:showFanficChapterSelect(fanfic, parentMenu)
         table.insert(chapter_options, {
             text = (chapter.read and "✓ " or "") .. chapter.name,
             callback = function()
-                FanficActions.openReader(fanfic.path, fanfic, idx)
+                FanficReader:show({
+                    fanfic = fanfic,
+                    chapter_opening_at = idx,
+                })
             end,
         })
     end

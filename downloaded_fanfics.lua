@@ -3,12 +3,13 @@ local Paths = require("FanficPaths")
 local logger = require("logger")
 local ffiUtil = require("ffi/util")
 local Device = require("device")
+local util = require("util")
 
 local DownloadedFanfics = {}
 
 local history_file_path = Paths.getHomeDirectory() .. "/fanfic_history.json"
 local downloaded_fanfics = {}
-local save_blocked = false -- set when an unreadable history file couldn't be backed up
+local save_blocked = false
 
 -- From: http://lua-users.org/wiki/CopyTable
 local function deepcopy(orig, copies)
@@ -32,77 +33,30 @@ local function deepcopy(orig, copies)
     return copy
 end
 
--- Placeholders older versions stored in place of an empty tag list.
-local TAG_PLACEHOLDERS = { ["N/A"] = true, ["No tags available"] = true }
-
--- Returns field as a list of trimmed items. Older records stored "a, b" or { "a, b" };
--- splitting on commas is safe because AO3 tags can't contain them.
+-- Helper function to ensure a field is always a table
 local function normalizeField(field)
-    local items = {}
-    for _, value in ipairs(type(field) == "table" and field or { field }) do
-        for item in tostring(value):gmatch("[^,]+") do
-            item = item:match("^%s*(.-)%s*$")
-            if item ~= "" and not TAG_PLACEHOLDERS[item] then
-                table.insert(items, item)
-            end
-        end
+    if type(field) == "string" then
+        return { field } -- Convert single string to a table
+    elseif type(field) == "table" then
+        return field     -- Already a table
+    else
+        return {}        -- Default to an empty table
     end
-    return items
-end
-
-local function normalizeFanfic(fanfic)
-    fanfic.id = tostring(fanfic.id)
-    fanfic.fandoms = normalizeField(fanfic.fandoms)
-    fanfic.relationships = normalizeField(fanfic.relationships)
-    fanfic.characters = normalizeField(fanfic.characters)
-    fanfic.tags = normalizeField(fanfic.tags)
-end
-
-local METADATA_FIELDS = {
-    "title", "author", "chapters", "summary", "fandoms", "tags", "relationships",
-    "characters", "warnings", "hits", "kudos", "bookmarks", "comments", "rating",
-    "category", "iswip", "updated", "published", "wordcount", "language", "series",
-}
-
--- Account-state fields: always taken from the fresh page, never merged with stored values.
-local ACCOUNT_FIELDS = {
-    "markedForLater", "subscriptionID", "bookmarkID", "bookmarkContent",
-}
-
--- Returns chapters with read flags carried over from old_chapters: matched by chapter id
--- (so an inserted chapter doesn't shift progress), by position for records without ids.
-local function carryReadProgress(old_chapters, chapters)
-    local old_by_id = {}
-    for _, chapter in ipairs(old_chapters) do
-        if chapter.id then
-            old_by_id[chapter.id] = chapter
-        end
-    end
-    for idx, chapter in ipairs(chapters) do
-        local old
-        if chapter.id and next(old_by_id) then
-            old = old_by_id[chapter.id]
-        else
-            old = old_chapters[idx]
-        end
-        chapter.read = old and old.read or false
-    end
-    return chapters
 end
 
 -- Save the downloaded fanfic history to a file
 function DownloadedFanfics.save()
     if save_blocked then
-        logger.err("Not saving fanfic history: the existing file is unreadable and has no backup")
-        return
-    end
-    local content, encode_err = json.encode(downloaded_fanfics, { pretty = true })
-    if not content then
-        logger.err("Failed to encode fanfic history:", encode_err)
+        logger.err("Not saving fanfic history: the existing history could not be read or backed up")
         return
     end
 
-    -- write beside the history and rename over it, so a crash mid-write never truncates it
+    local ok, content, encode_err = pcall(json.encode, downloaded_fanfics, { pretty = true })
+    if not ok or not content then
+        logger.err("Failed to encode fanfic history:", ok and encode_err or content)
+        return
+    end
+
     local tmp_path = history_file_path .. ".tmp"
     local file, err = io.open(tmp_path, "w")
     if not file then
@@ -140,29 +94,56 @@ end
 
 -- Load the downloaded fanfic history from a file
 function DownloadedFanfics.load()
-    local file, err = io.open(history_file_path, "r")
+    local file, err, errno = io.open(history_file_path, "r")
     if not file then
-        logger.dbg("No fanfic history file found. Starting fresh.")
+        save_blocked = errno ~= 2
+        if save_blocked then
+            logger.err("Failed to open fanfic history:", err)
+        end
         return
     end
 
-    local content = file:read("*a")
+    local content, read_err = file:read("*a")
     file:close()
+    if not content then
+        save_blocked = true
+        logger.err("Failed to read fanfic history:", read_err)
+        return
+    end
 
     local ok, history, decode_err = pcall(json.decode, content)
-    if not ok or type(history) ~= "table" then
-        -- set the unreadable file aside, or the next save would overwrite it with an empty history
-        local backup_path = history_file_path .. "." .. os.date("%Y%m%d-%H%M%S") .. ".bak"
+    local valid = ok and type(history) == "table"
+    if valid then
+        for _, fanfic in pairs(history) do
+            if type(fanfic) ~= "table" or fanfic.id == nil then
+                valid = false
+                break
+            end
+        end
+    end
+    if not valid then
+        local backup_base = history_file_path .. "." .. os.date("%Y%m%d-%H%M%S")
+        local backup_path = backup_base .. ".bak"
+        local index = 1
+        while util.fileExists(backup_path) do
+            backup_path = backup_base .. "-" .. index .. ".bak"
+            index = index + 1
+        end
         local renamed, rename_err = os.rename(history_file_path, backup_path)
         save_blocked = not renamed
-        logger.err("Failed to load fanfic history:", ok and decode_err or history,
-            renamed and ("kept as " .. backup_path) or ("and could not back it up: " .. tostring(rename_err)))
+        logger.err("Failed to decode fanfic history:", (ok and decode_err or history),
+            renamed and ("kept as " .. backup_path) or ("could not back it up: " .. tostring(rename_err)))
         return
     end
+    save_blocked = false
 
     -- Normalize fields for all loaded fanfics
     for _, fanfic in pairs(history) do
-        normalizeFanfic(fanfic)
+        fanfic.id = tostring(fanfic.id)
+        fanfic.fandoms = normalizeField(fanfic.fandoms) -- Ensure fandoms is a table
+        fanfic.relationships = normalizeField(fanfic.relationships)
+        fanfic.characters = normalizeField(fanfic.characters)
+        fanfic.tags = normalizeField(fanfic.tags)
     end
 
     downloaded_fanfics = history
@@ -174,32 +155,27 @@ function DownloadedFanfics.getAll()
     return deepcopy(downloaded_fanfics)
 end
 
+-- Add a new fanfic to the downloaded list
+function DownloadedFanfics.add(fanfic)
+    fanfic.fandoms = normalizeField(fanfic.fandoms)             -- Ensure fandoms is a table
+    fanfic.relationships = normalizeField(fanfic.relationships) -- Ensure relationships is a table
+    fanfic.characters = normalizeField(fanfic.characters)       -- Ensure characters is a table
+    fanfic.tags = normalizeField(fanfic.tags)                   -- Ensure tags is a table
+    downloaded_fanfics[tostring(fanfic.id)] = fanfic
+    DownloadedFanfics.save()
+end
+
 -- Update an existing fanfic in the downloaded list
 function DownloadedFanfics.update(fanfic, notSave)
-    normalizeFanfic(fanfic)
-    downloaded_fanfics[fanfic.id] = fanfic
+    fanfic.fandoms = normalizeField(fanfic.fandoms)             -- Ensure fandoms is a table
+    fanfic.relationships = normalizeField(fanfic.relationships) -- Ensure relationships is a table
+    fanfic.characters = normalizeField(fanfic.characters)       -- Ensure characters is a table
+    fanfic.tags = normalizeField(fanfic.tags)                   -- Ensure tags is a table
+    downloaded_fanfics[tostring(fanfic.id)] = fanfic
     if notSave then
         return
     end
     DownloadedFanfics.save()
-end
-
-function DownloadedFanfics.storeDownload(fanfic, metadata)
-    -- a whole-work read flag is stale once per-chapter data exists
-    if #metadata.chapterData > 0 then
-        fanfic.read = nil
-    end
-    for _, field in ipairs(METADATA_FIELDS) do
-        if metadata[field] ~= nil then
-            fanfic[field] = metadata[field]
-        end
-    end
-    for _, field in ipairs(ACCOUNT_FIELDS) do
-        fanfic[field] = metadata[field]
-    end
-    fanfic.chapter_data = carryReadProgress(fanfic.chapter_data or {}, metadata.chapterData)
-    fanfic.last_accessed = os.date("%Y-%m-%d %H:%M:%S")
-    DownloadedFanfics.update(fanfic)
 end
 
 -- Delete a fanfic from the downloaded list
@@ -212,8 +188,8 @@ function DownloadedFanfics.delete(fanficId)
     return true
 end
 
-function DownloadedFanfics.markChapterAsRead(fanficId, chapter_index)
-    downloaded_fanfics[tostring(fanficId)].chapter_data[chapter_index].read = true
+function DownloadedFanfics.markChapterAsRead(fanficId, chapter_id)
+    downloaded_fanfics[tostring(fanficId)].chapter_data[chapter_id].read = true
     DownloadedFanfics.save()
     return deepcopy(downloaded_fanfics[tostring(fanficId)])
 end
