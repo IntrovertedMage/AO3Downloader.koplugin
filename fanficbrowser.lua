@@ -33,6 +33,7 @@ local Blitbuffer = require("ffi/blitbuffer")
 local FanficReader = require("fanfic_reader")
 
 local FanficBrowser = {}
+local icons_path = require("FanficPaths").getPluginDirectory() .. "/icons/"
 
 -- Split a comma-separated string into a table, or return the table as-is.
 -- Needed because AO3 API sometimes returns strings instead of arrays.
@@ -518,40 +519,40 @@ function FanficCardPage:buildCard(fanfic)
 
     -- warning serious spaghetti related to determining icons from inconsistent metadata
     local rating_paths = {
-        ["Not Rated"] = "plugins/AO3Downloader.koplugin/icons/rating-notrated.png",
-        ["General Audiences"] = "plugins/AO3Downloader.koplugin/icons/rating-general-audience.png",
-        ["Teen And Up Audiences"] = "plugins/AO3Downloader.koplugin/icons/rating-teen.png",
-        ["Mature"] = "plugins/AO3Downloader.koplugin/icons/rating-mature.png",
-        ["Explicit"] = "plugins/AO3Downloader.koplugin/icons/rating-explicit.png",
+        ["Not Rated"] = "rating-notrated.png",
+        ["General Audiences"] = "rating-general-audience.png",
+        ["Teen And Up Audiences"] = "rating-teen.png",
+        ["Mature"] = "rating-mature.png",
+        ["Explicit"] = "rating-explicit.png",
     }
 
     local warning_paths = {
-        ["Creator Chose Not To Use Archive Warnings"] = "plugins/AO3Downloader.koplugin/icons/warning-chosenotto.png",
-        ["External Work"] = "plugins/AO3Downloader.koplugin/icons/warning-external-work.png",
-        ["No Archive Warnings Apply"] = "plugins/AO3Downloader.koplugin/icons/warning-no.png",
-        ["Yes"] = "plugins/AO3Downloader.koplugin/icons/warning-yes.png",
+        ["Creator Chose Not To Use Archive Warnings"] = "warning-chosenotto.png",
+        ["External Work"] = "warning-external-work.png",
+        ["No Archive Warnings Apply"] = "warning-no.png",
+        ["Yes"] = "warning-yes.png",
     }
 
     local complete_paths = {
-        ["Complete"] = "plugins/AO3Downloader.koplugin/icons/complete-yes.png",
-        ["Complete Work"] = "plugins/AO3Downloader.koplugin/icons/complete-yes.png",
-        ["Work in Progress"] = "plugins/AO3Downloader.koplugin/icons/complete-no.png",
-        ["N/A"] = "plugins/AO3Downloader.koplugin/icons/warning-no.png"
+        ["Complete"] = "complete-yes.png",
+        ["Complete Work"] = "complete-yes.png",
+        ["Work in Progress"] = "complete-no.png",
+        ["N/A"] = "warning-no.png"
     }
 
     local category_paths = {
-        ["f/m"] = "plugins/AO3Downloader.koplugin/icons/category-het.png",
-        ["m/f"] = "plugins/AO3Downloader.koplugin/icons/category-het.png",
-        ["het"] = "plugins/AO3Downloader.koplugin/icons/category-het.png",
-        ["m/m"] = "plugins/AO3Downloader.koplugin/icons/category-slash.png",
-        ["slash"] = "plugins/AO3Downloader.koplugin/icons/category-slash.png",
-        ["f/f"] = "plugins/AO3Downloader.koplugin/icons/category-femslash.png",
-        ["femslash"] = "plugins/AO3Downloader.koplugin/icons/category-femslash.png",
-        ["gen"] = "plugins/AO3Downloader.koplugin/icons/category-gen.png",
-        ["multi"] = "plugins/AO3Downloader.koplugin/icons/category-multi.png",
-        ["other"] = "plugins/AO3Downloader.koplugin/icons/category-other.png",
-        ["none"] = "plugins/AO3Downloader.koplugin/icons/category-none.png",
-        ["N/A"] = "plugins/AO3Downloader.koplugin/icons/category-none.png",
+        ["f/m"] = "category-het.png",
+        ["m/f"] = "category-het.png",
+        ["het"] = "category-het.png",
+        ["m/m"] = "category-slash.png",
+        ["slash"] = "category-slash.png",
+        ["f/f"] = "category-femslash.png",
+        ["femslash"] = "category-femslash.png",
+        ["gen"] = "category-gen.png",
+        ["multi"] = "category-multi.png",
+        ["other"] = "category-other.png",
+        ["none"] = "category-none.png",
+        ["N/A"] = "category-none.png",
     }
 
     -- Icons, title, author and saved status
@@ -561,14 +562,16 @@ function FanficCardPage:buildCard(fanfic)
             VerticalGroup:new {
                 VerticalSpan:new { width = Size.padding.default },
                 ImageWidget:new {
-                    file = rating_paths[fanfic.rating or "Not Rated"],
+                    file = icons_path .. (rating_paths[fanfic.rating] or rating_paths["Not Rated"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
                 },
                 VerticalSpan:new { width = Size.padding.small },
                 ImageWidget:new {
-                    file = (#fanfic.warnings > 0) and (warning_paths[fanfic.warnings[1]] or warning_paths["Yes"]) or (warning_paths["No Archive Warnings Apply"]),
+                    file = icons_path .. (#fanfic.warnings > 0
+                        and (warning_paths[fanfic.warnings[1]] or warning_paths["Yes"])
+                        or warning_paths["No Archive Warnings Apply"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
@@ -579,14 +582,16 @@ function FanficCardPage:buildCard(fanfic)
             VerticalGroup:new {
                 VerticalSpan:new { width = Size.padding.default},
                 ImageWidget:new {
-                    file = fanfic.category and (category_paths[fanfic.category:lower()] or category_paths["other"]) or category_paths["none"],
+                    file = icons_path .. (fanfic.category
+                        and (category_paths[fanfic.category:lower()] or category_paths["other"])
+                        or category_paths["none"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
                 },
                 VerticalSpan:new { width = Size.padding.small },
                 ImageWidget:new {
-                    file = complete_paths[fanfic.iswip] or complete_paths["N/A"],
+                    file = icons_path .. (complete_paths[fanfic.iswip] or complete_paths["N/A"]),
                     width = Screen:scaleBySize(36),
                     height = Screen:scaleBySize(36),
                     image_disposable = false
