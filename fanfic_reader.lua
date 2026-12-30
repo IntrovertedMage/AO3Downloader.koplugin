@@ -58,9 +58,12 @@ end
 
 function FanficReader:addToMainMenu(menu_items)
     local function showCommentDialog(chapter_index)
-        local chapter = self.current_fanfic.chapter_data and self.current_fanfic.chapter_data[chapter_index]
+        local fanfic = self.current_fanfic
+        local work_id = fanfic.id
+        local chapter = fanfic.chapter_data and fanfic.chapter_data[chapter_index]
         local chapter_id = chapter and chapter.id or nil
-        self.input_dialog = InputDialog:new({
+        local dialog
+        dialog = InputDialog:new({
             title = "Type out your comment:",
             input = "",
             input_type = "text",
@@ -71,39 +74,42 @@ function FanficReader:addToMainMenu(menu_items)
                         text = "Cancel",
                         id = "close",
                         callback = function()
-                            UIManager:close(self.input_dialog)
+                            UIManager:close(dialog)
                         end,
                     },
                     {
                         text = "Comment",
                         is_enter_default = true,
-                        callback = Cancellable.wrap(_("Posting comment…"), function()
-                            if self.input_dialog:getInputText() == "" then
+                        callback = function()
+                            local comment = dialog:getInputText()
+                            if comment == "" then
                                 return
                             end
-                            local request_result = AO3DownloaderClient:commentOnWork(
-                                self.input_dialog:getInputText(),
-                                self.current_fanfic.id,
-                                chapter_id
-                            )
-                            if request_result.success then
-                                UIManager:show(InfoMessage:new({
-                                    text = "Successfuly commented on work",
-                                }))
-                                UIManager:close(self.input_dialog)
-                                return
-                            end
+                            Cancellable.run(_("Posting comment…"), function()
+                                local request_result = AO3DownloaderClient:commentOnWork(comment, work_id, chapter_id, function()
+                                    UIManager:show(InfoMessage:new{
+                                        text = _("AO3 may have received your comment. Check the work before posting again."),
+                                    })
+                                end)
+                                if request_result.success then
+                                    UIManager:show(InfoMessage:new{
+                                        text = _("Comment posted."),
+                                    })
+                                    UIManager:close(dialog)
+                                    return
+                                end
 
-                            UIManager:show(InfoMessage:new({
-                                text = "Error: " .. request_result.error,
-                            }))
-                        end),
+                                UIManager:show(InfoMessage:new{
+                                    text = T(_("Error: %1"), request_result.error),
+                                })
+                            end)
+                        end,
                     },
                 },
             },
         })
-        UIManager:show(self.input_dialog)
-        self.input_dialog:onShowKeyboard()
+        UIManager:show(dialog)
+        dialog:onShowKeyboard()
     end
 
     menu_items.AO3_manage_work = {

@@ -1,7 +1,7 @@
 local Cancellable = require("cancellable")
 local Config = require("fanfic_config")
 local FFIUtil = require("ffi/util")
-local https = require("ssl.https")
+local TLS = require("ao3_tls")
 local ltn12 = require("ltn12")
 local logger = require("logger")
 local socketutil = require("socketutil")
@@ -12,7 +12,7 @@ local HTTP = {}
 local cookies = Config:readSetting("cookies") or {}
 
 local function originOf(url)
-    return url:match("^(https?://[^/?#]+)")
+    return url:match("^(https://[^/?#]+)")
 end
 
 local function cookieHeader(origin, custom_cookies)
@@ -57,6 +57,7 @@ local DEFAULT_HEADERS = {
 local REDIRECT = { [301] = true, [302] = true, [303] = true, [307] = true, [308] = true }
 local MAX_ATTEMPTS = 3
 local MAX_REDIRECTS = 5
+local MAX_RETRY_WAIT = 10
 
 local function fetchOnce(request, filepath)
     local file, buffer, sink
@@ -82,7 +83,7 @@ local function fetchOnce(request, filepath)
 
     request.sink = sink
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-    local ok, response, status, headers = pcall(https.request, request)
+    local ok, response, status, headers = pcall(TLS.request, request)
     socketutil:reset_timeout()
     if file then
         local closed, err = file:close()
@@ -119,7 +120,7 @@ local function fetch(url, method, body, opts)
     while true do
         local origin = originOf(url)
         if not origin then
-            err = "Invalid request URL"
+            err = "Expected an HTTPS URL"
             break
         end
 
@@ -136,8 +137,6 @@ local function fetch(url, method, body, opts)
             headers = headers,
             source = body and ltn12.source.string(body),
             redirect = false,
-            protocol = "any",
-            options = "all",
         }, opts.filepath)
 
         if response_headers and response_headers["set-cookie"] then
@@ -151,8 +150,7 @@ local function fetch(url, method, body, opts)
         if REDIRECT[status] and response_headers and response_headers.location then
             local target = URL.absolute(url, response_headers.location)
             local target_origin = originOf(target)
-            if redirects >= MAX_REDIRECTS or not target_origin
-                or (origin:sub(1, 6) == "https:" and target_origin:sub(1, 6) ~= "https:") then
+            if redirects >= MAX_REDIRECTS or not target_origin then
                 err = "Invalid or excessive redirects"
                 break
             end
@@ -163,8 +161,12 @@ local function fetch(url, method, body, opts)
             break
         else
             if status == 429 then
-                local retry_after = tonumber(response_headers and response_headers["retry-after"])
-                FFIUtil.sleep(math.max(0, math.min(retry_after or (2 ^ attempt), 10)))
+                local retry_after = response_headers and response_headers["retry-after"]
+                local wait = tonumber(retry_after)
+                if retry_after and (not wait or wait < 0 or wait > MAX_RETRY_WAIT) then
+                    break
+                end
+                FFIUtil.sleep(wait or 2 ^ attempt)
             end
             attempt = attempt + 1
         end
@@ -197,6 +199,9 @@ local function performRequest(url, method, body, opts)
         os.remove(opts.filepath)
     end
     if not ok then
+        if result == Cancellable.CANCELLED and opts.on_cancel then
+            opts.on_cancel()
+        end
         error(result, 0)
     end
     if not result then

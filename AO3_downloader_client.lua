@@ -268,11 +268,72 @@ function AO3DownloaderClient:getWorkMetadata(work_id)
 
 end
 
+local function hasZipDirectory(filepath)
+    local file = io.open(filepath, "rb")
+    if not file then
+        return false
+    end
+    local signature = file:read(4)
+    local size = file:seek("end")
+    local tail
+    if signature == "PK\003\004" and size and file:seek("set", math.max(0, size - 65557)) then
+        tail = file:read("*a")
+    end
+    file:close()
+    if not tail then
+        return false
+    end
+
+    -- Libarchive can read local ZIP entries even when the central directory was truncated.
+    local footer = tail:find("PK\005\006", 1, true)
+    while footer and footer + 21 <= #tail do
+        local low, high = tail:byte(footer + 20, footer + 21)
+        if footer + 21 + low + high * 256 == #tail then
+            return true
+        end
+        footer = tail:find("PK\005\006", footer + 1, true)
+    end
+    return false
+end
+
+local function isEpub(filepath)
+    if not hasZipDirectory(filepath) then
+        return false
+    end
+    local archive = require("ffi/archiver").Reader:new()
+    if not archive:open(filepath) then
+        return false
+    end
+
+    local mimetype, container
+    for entry in archive:iterate() do
+        if entry.mode == "file" and entry.path == "mimetype" and entry.size == 20 then
+            mimetype = archive:extractToMemory(entry.path)
+        elseif entry.mode == "file" and entry.path == "META-INF/container.xml" and entry.size <= 65536 then
+            container = archive:extractToMemory(entry.path)
+        end
+    end
+
+    local valid = false
+    if not archive.err and mimetype == "application/epub+zip" and container then
+        local rootfile = container:match("<rootfile(%s[^>]*)>")
+            or container:match("<[%w_%-%.]+:rootfile(%s[^>]*)>")
+        local _, package_path
+        if rootfile then
+            _, package_path = rootfile:match("%sfull%-path%s*=%s*([\"'])(.-)%1")
+        end
+        local package_entry = package_path and archive:seek(AO3WebParser.unescapeText(package_path))
+        valid = package_entry and package_entry.mode == "file" and package_entry.size > 0
+    end
+    archive:close()
+    return valid
+end
+
 function AO3DownloaderClient:downloadEpub(download_link, filepath)
-    if not download_link or not download_link:match("^https?://") then
+    if not download_link or not download_link:match("^https://") then
         return {
             success = false,
-            error = T("Invalid or missing URL for EPUB download: %1", tostring(download_link)),
+            error = T("Invalid or missing HTTPS URL for EPUB download: %1", tostring(download_link)),
         }
     end
 
@@ -288,16 +349,12 @@ function AO3DownloaderClient:downloadEpub(download_link, filepath)
         }
     end
 
-    local file = io.open(part_path, "rb")
-    local signature = file and file:read(4)
-    if file then
-        file:close()
-    end
-    if signature ~= "PK\003\004" then
+    local checked, valid = pcall(isEpub, part_path)
+    if not checked or not valid then
         os.remove(part_path)
         return {
             success = false,
-            error = "Downloaded file is not an EPUB.",
+            error = "Downloaded file is not a complete EPUB.",
         }
     end
 
@@ -915,7 +972,7 @@ function AO3DownloaderClient:kudosWork(work_id)
     }
 end
 
-function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id)
+function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id, onPostCancelled)
     logger.dbg("AO3Downloader.koplugin: Posting comment on work. Work ID: " .. tostring(work_id) .. ", chapter ID: " .. tostring(chapter_id))
 
     if not comment_content or comment_content == "" then
@@ -993,8 +1050,18 @@ function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id)
         ["commit"] = "Comment",
     })
 
-    request_result = HTTP.post(comment_url, form_data, { headers = headers, cookies = custom_cookies })
+    request_result = HTTP.post(comment_url, form_data, {
+        headers = headers,
+        cookies = custom_cookies,
+        on_cancel = onPostCancelled,
+    })
 
+    if type(request_result.status) ~= "number" then
+        return {
+            success = false,
+            error = T("AO3 may have received your comment. Check the work before posting again."),
+        }
+    end
     if not request_result.success then
         return {
             success = false,
