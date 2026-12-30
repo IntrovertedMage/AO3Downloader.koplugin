@@ -226,4 +226,31 @@ function HTTP.post(url, body, opts)
     return performRequest(url, "POST", body, opts)
 end
 
+function HTTP.urlEncode(value)
+    return (tostring(value):gsub("[^%w%-%.%_%~]", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end))
+end
+
+function HTTP.encodeQuery(params)
+    local parts = {}
+    for key, value in pairs(params) do
+        if value ~= nil then
+            local encoded_key = HTTP.urlEncode(key)
+            if type(value) == "table" then
+                for _, sub in ipairs(value) do
+                    parts[#parts + 1] = encoded_key .. "=" .. HTTP.urlEncode(sub)
+                end
+            else
+                parts[#parts + 1] = encoded_key .. "=" .. HTTP.urlEncode(value)
+            end
+        end
+    end
+    return table.concat(parts, "&")
+end
+
+function HTTP.postForm(url, params, opts)
+    return HTTP.post(url, (HTTP.encodeQuery(params):gsub("%%20", "+")), opts)
+end
+
 return HTTP

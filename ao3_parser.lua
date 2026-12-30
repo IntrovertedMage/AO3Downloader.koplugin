@@ -83,16 +83,7 @@ local function collectTagSets(sets, selector)
 end
 
 local function joinText(elements, sep, transform)
-    local parts = {}
-    for _, el in pairs(elements or {}) do
-        local content = el:getcontent()
-        if content then
-            if transform then
-                content = transform(content)
-            end
-            table.insert(parts, AO3WebParser.unescapeText(content))
-        end
-    end
+    local parts = collect(elements, transform)
     return #parts > 0 and table.concat(parts, sep or ", ") or nil
 end
 
@@ -111,7 +102,16 @@ local function cleanTitle(element, default)
     if not element then
         return default
     end
-    return trim(AO3WebParser.unescapeText(element:getcontent():gsub("<[^>]+>", "")))
+    return trim(elemText(element, default, true))
+end
+
+local function defaultTagFields(meta)
+    meta.relationships = {}
+    meta.characters = {}
+    meta.warnings = {}
+    meta.fandoms = {}
+    meta.series = {}
+    return meta
 end
 
 local function intText(element, default)
@@ -127,11 +127,7 @@ local function countFromLabel(element, label)
 end
 
 local function countFromSelector(root, selector, label, index)
-    local element = root:select(selector)[index or 1]
-    if not element then
-        return nil
-    end
-    return tonumber(element:getcontent():match(label .. "%s*%((%d+)%)"))
+    return countFromLabel(root:select(selector)[index or 1], label .. "%s*%((%d+)%)")
 end
 
 local function countFromHeader(root, selector, patterns)
@@ -194,13 +190,7 @@ end
 function AO3WebParser:parseSeries(root, header)
     local searchResult = { works = {} }
 
-    local worksCountElement = root:select("dd.works")[1]
-    if worksCountElement then
-        local worksCount = worksCountElement:getcontent()
-        if worksCount then
-            searchResult.count = tonumber(worksCount:gsub(",", ""), 10)
-        end
-    end
+    searchResult.count = intText(root:select("dd.works")[1], nil)
 
     if header then
         local series_meta = {
@@ -232,12 +222,7 @@ function AO3WebParser:parseSeries(root, header)
         local series_element = root:select("dl.series")[1]
         series_meta.wordcount = elemText(series_element:select("dd.words")[1], "0")
         series_meta.bookmarks = elemText(series_element:select("dd.bookmarks")[1], "0", true)
-        series_meta.id = nil
-        series_meta.relationships = {}
-        series_meta.characters = {}
-        series_meta.warnings = {}
-        series_meta.fandoms = {}
-        series_meta.series = {}
+        defaultTagFields(series_meta)
 
         searchResult.cover_page = series_meta
     end
@@ -265,12 +250,7 @@ function AO3WebParser:parseCollectionMeta(root)
 
     collection_meta.is_restricted = false
 
-    collection_meta.id = nil
-    collection_meta.relationships = {}
-    collection_meta.characters = {}
-    collection_meta.warnings = {}
-    collection_meta.fandoms = {}
-    collection_meta.series = {}
+    defaultTagFields(collection_meta)
 
     return collection_meta
 end
@@ -646,25 +626,23 @@ function AO3WebParser:parseUserSearchResults(root)
 
     for _, element in ipairs(root:select("li.user")) do
         local usernameElements = element:select("h4.heading > a")
-        if usernameElements then
-            local username, pseud
-            if usernameElements[2] == nil then
-                username = AO3WebParser.unescapeText(usernameElements[1]:getcontent())
-                pseud = username
-            else
-                username = AO3WebParser.unescapeText(usernameElements[2]:getcontent())
-                pseud = usernameElements[1]:getcontent()
-            end
-
-            local user = {
-                username = username,
-                pseud = pseud,
-                works_count = countFromLabel(element:select("h5.heading > a[href$='/works']")[1], "([%d,]+) works") or 0,
-                bookmarks_count = countFromLabel(element:select("h5.heading > a[href$='/bookmarks']")[1], "([%d,]+) bookmarks") or 0,
-            }
-
-            table.insert(users, user)
+        local username, pseud
+        if usernameElements[2] == nil then
+            username = AO3WebParser.unescapeText(usernameElements[1]:getcontent())
+            pseud = username
+        else
+            username = AO3WebParser.unescapeText(usernameElements[2]:getcontent())
+            pseud = usernameElements[1]:getcontent()
         end
+
+        local user = {
+            username = username,
+            pseud = pseud,
+            works_count = countFromLabel(element:select("h5.heading > a[href$='/works']")[1], "([%d,]+) works") or 0,
+            bookmarks_count = countFromLabel(element:select("h5.heading > a[href$='/bookmarks']")[1], "([%d,]+) bookmarks") or 0,
+        }
+
+        table.insert(users, user)
     end
 
     return users

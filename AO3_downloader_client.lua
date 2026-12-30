@@ -14,52 +14,12 @@ local function getAO3URL()
     return Config:readSetting("AO3_domain")
 end
 
-local function urlEncode(value)
-    return (tostring(value):gsub("[^%w%-%.%_%~]", function(c)
-        return string.format("%%%02X", string.byte(c))
-    end))
-end
-
-local function buildQuery(params)
-    local parts = {}
-    for key, value in pairs(params) do
-        if value ~= nil then
-            local encoded_key = urlEncode(key)
-            if type(value) == "table" then
-                for _, sub in ipairs(value) do
-                    parts[#parts + 1] = encoded_key .. "=" .. urlEncode(sub)
-                end
-            else
-                parts[#parts + 1] = encoded_key .. "=" .. urlEncode(value)
-            end
-        end
-    end
-    return table.concat(parts, "&")
-end
-
-local function encodeForm(params)
-    return (buildQuery(params):gsub("%%20", "+"))
-end
-
 local function fail(fmt, ...)
     return { success = false, error = T(fmt, ...) }
 end
 
 local function httpErr(fmt, result)
     return fail(fmt, result and (result.error or result.status) or "unknown error")
-end
-
-local function postForm(url, params, opts)
-    opts = opts or {}
-    local headers = opts.headers or { ["Content-Type"] = "application/x-www-form-urlencoded" }
-    local request_opts = { headers = headers }
-    if opts.cookies then
-        request_opts.cookies = opts.cookies
-    end
-    if opts.on_cancel then
-        request_opts.on_cancel = opts.on_cancel
-    end
-    return HTTP.post(url, encodeForm(params), request_opts)
 end
 
 local function fetchPage(url, what, opts, not_found_error)
@@ -69,6 +29,35 @@ local function fetchPage(url, what, opts, not_found_error)
     end
     if not result.success then
         return nil, httpErr("Failed to " .. what .. ". Status: %1", result)
+    end
+    return body
+end
+
+local function fetchRoot(url, what, opts)
+    local body, err = fetchPage(url, what, opts)
+    if err then
+        return nil, err
+    end
+    return htmlparser.parse(body)
+end
+
+local function requireAuth(self, action, purpose)
+    local login_status, login_err = self:requireLogin(action)
+    if login_err then
+        return nil, nil, login_err
+    end
+    local token, token_err = self:requireToken(purpose)
+    return login_status, token, token_err
+end
+
+local function redirectBody(request_result, base_url, fail_message, redirect_message)
+    if not request_result.success or request_result.status ~= 302 then
+        return nil, httpErr(fail_message .. ". Status: %1", request_result)
+    end
+    local location = request_result.response_headers and request_result.response_headers.location
+    local redirect_result, body = HTTP.get(socket_url.absolute(base_url, location or base_url))
+    if not redirect_result.success then
+        return nil, httpErr(redirect_message .. ". Status: %1", redirect_result)
     end
     return body
 end
@@ -139,24 +128,17 @@ function AO3DownloaderClient:startLoggedInSession(username, password)
         return token_err
     end
 
-    request_result = postForm(homepage_url .. "/users/login", {
+    request_result = HTTP.postForm(homepage_url .. "/users/login", {
         ["authenticity_token"] = ao3_token,
         ["user[login]"] = username,
         ["user[password]"] = password,
         ["commit"] = "Log In",
     })
 
-    if not request_result.success or request_result.status ~= 302 then
-        return httpErr("Login failed. Status: %1", request_result)
-    end
-
-    local location = request_result.response_headers and request_result.response_headers.location
-    local redirect_url = socket_url.absolute(homepage_url, location or homepage_url)
-
-    local redirect_result, body_content = HTTP.get(redirect_url)
-
-    if not redirect_result.success then
-        return httpErr("Failed to complete login redirect. Status: %1", redirect_result)
+    local body_content, redirect_err = redirectBody(
+        request_result, homepage_url, "Login failed", "Failed to complete login redirect")
+    if redirect_err then
+        return redirect_err
     end
 
     if body_content:find('<body[^>]*class="[^"]*logged%-in[^"]*"') then
@@ -176,21 +158,15 @@ function AO3DownloaderClient:endLoggedInSession()
 
     local logout_url = T("%1/users/logout", getAO3URL())
 
-    local request_result = postForm(logout_url, {
+    local request_result = HTTP.postForm(logout_url, {
         ["_method"] = "delete",
         ["authenticity_token"] = authenticity_token,
     })
 
-    if not request_result.success or request_result.status ~= 302 then
-        return httpErr("Failed to perform logout request. Status: %1", request_result)
-    end
-
-    local location = request_result.response_headers and request_result.response_headers.location
-    local redirect_url = socket_url.absolute(logout_url, location or getAO3URL())
-
-    local redirect_result, body_content = HTTP.get(redirect_url)
-    if not redirect_result.success then
-        return httpErr("Failed to complete logout redirect. Status: %1", redirect_result)
+    local body_content, redirect_err = redirectBody(
+        request_result, logout_url, "Failed to perform logout request", "Failed to complete logout redirect")
+    if redirect_err then
+        return redirect_err
     end
 
     if body_content:find('<body[^>]*class="[^"]*logged%-out[^"]*"') then
@@ -204,13 +180,10 @@ function AO3DownloaderClient:GetSessionStatus()
     logger.dbg("AO3Downloader.koplugin: Checking AO3 session status...")
     local homepage_url = getAO3URL()
 
-    local request_result, body_content = HTTP.get(homepage_url)
-
-    if not request_result.success then
-        return httpErr("Failed to access AO3 homepage. Status: %1", request_result)
+    local root, err = fetchRoot(homepage_url, "access AO3 homepage")
+    if err then
+        return err
     end
-
-    local root = htmlparser.parse(body_content)
 
     if #root:select('body.logged-in') == 0 then
         return {
@@ -251,14 +224,10 @@ function AO3DownloaderClient:getWorkMetadata(work_id)
     logger.dbg("AO3Downloader.koplugin: Fetching metadata for work ID: " .. tostring(work_id))
     local url = T("%1/works/%2", getAO3URL(), work_id)
 
-    local request_result, body = HTTP.get(url, { cookies = { ["view_adult"] = "true" } })
-
-    if not request_result.success then
-        return httpErr("Failed to fetch work metadata. Status: %1", request_result)
+    local html_root, err = fetchRoot(url, "fetch work metadata", { cookies = { ["view_adult"] = "true" } })
+    if err then
+        return err
     end
-
-    local html_root = htmlparser.parse(body)
-
     local work_metadata = AO3WebParser:parseWorkPage(html_root)
     work_metadata.id = work_id
 
@@ -431,17 +400,14 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
         "%s/%s?commit=Sort+and+Filter&%s&page=%d",
         searchURL,
         filter.type,
-        buildQuery(parameters),
+        HTTP.encodeQuery(parameters),
         page
     )
 
-    local response_result, html_body = HTTP.get(url)
-
-    if not response_result.success then
-        return false, httpErr("Failed to search AO3. Status: %1", response_result)
+    local root, err = fetchRoot(url, "search AO3")
+    if err then
+        return false, err
     end
-
-    local root = htmlparser.parse(html_body)
 
     local searchResult = {}
     if filter.type == "bookmarks" then
@@ -456,13 +422,11 @@ function AO3DownloaderClient:searchByFilter(filter, page_no)
 
     -- Grab collection metadata if searching a collection
     if filter.collection_id and filter.type == "works" and page == 1 then
-        local meta_request_result, meta_body = HTTP.get(
-            T("%1/collections/%2/profile", getAO3URL(), filter.collection_id)
-        )
-        if not meta_request_result.success then
-            return false, httpErr("Failed to fetch collection metadata. Status: %1", meta_request_result)
+        local meta_root, meta_err = fetchRoot(
+            T("%1/collections/%2/profile", getAO3URL(), filter.collection_id), "fetch collection metadata")
+        if meta_err then
+            return false, meta_err
         end
-        local meta_root = htmlparser.parse(meta_body)
         searchResult.cover_page = AO3WebParser:parseCollectionMeta(meta_root)
 
         searchResult.title = "AO3 Collection"
@@ -481,7 +445,7 @@ function AO3DownloaderClient:searchForTags(search_query, tag_type)
 
     tag_type = tag_type or "Fandom"
 
-    local encoded_query = urlEncode(search_query)
+    local encoded_query = HTTP.urlEncode(search_query)
 
     local url = string.format(
         "%s/tags/search?tag_search%%5Bname%%5D=%s&tag_search%%5Bfandoms%%5D=&tag_search%%5Btype%%5D=%s&tag_search%%5Bwrangling_status%%5D=canonical&tag_search%%5Bsort_column%%5D=uses&tag_search%%5Bsort_direction%%5D=desc&commit=Search+Tags",
@@ -490,13 +454,10 @@ function AO3DownloaderClient:searchForTags(search_query, tag_type)
         tag_type
     )
 
-    local request_result, body = HTTP.get(url)
-
-    if not request_result.success then
-        return httpErr("HTTP tag search request failed. Status: %1", request_result)
+    local html_root, err = fetchRoot(url, "tag search request")
+    if err then
+        return err
     end
-
-    local html_root = htmlparser.parse(body)
 
     return {
         success = true,
@@ -510,13 +471,10 @@ function AO3DownloaderClient:getWorksFromSeries(series_id, page_no)
     page_no = page_no or 1
     local url = T("%1/series/%2?page=%3", getAO3URL(), series_id, page_no)
 
-    local request_result, html_body = HTTP.get(url)
-
-    if not request_result.success then
-        return false, httpErr("Failed to fetch series works. Status: %1", request_result)
+    local root, err = fetchRoot(url, "fetch series works")
+    if err then
+        return false, err
     end
-
-    local root = htmlparser.parse(html_body)
 
     local searchResult = AO3WebParser:parseSeries(root, page_no == 1)
 
@@ -534,13 +492,10 @@ function AO3DownloaderClient:getWorksFromUserGifts(username, page_no)
 
     local url = T("%1/users/%2/gifts?page=%3", getAO3URL(), username, page_no)
 
-    local request_result, html_body = HTTP.get(url)
-
-    if not request_result.success then
-        return false, httpErr("Failed to fetch user works. Status: %1", request_result)
+    local root, err = fetchRoot(url, "fetch user works")
+    if err then
+        return false, err
     end
-
-    local root = htmlparser.parse(html_body)
 
     local searchResult = AO3WebParser:parseWorkSearchResults(root)
 
@@ -556,13 +511,10 @@ function AO3DownloaderClient:getWorksFromUserGifts(username, page_no)
 end
 
 function AO3DownloaderClient:getWorksFromAccountHistory(marked_for_later, page_no)
-    local login_status = self:GetSessionStatus()
-
-    if not login_status.success or not login_status.logged_in then
-        return false, {
-            error = T("User is not logged in. Please log in to access "
-                .. (marked_for_later and "marked for later list." or "account history.")),
-        }
+    local login_status, login_err = self:requireLogin(
+        marked_for_later and "access marked for later list" or "access account history")
+    if login_err then
+        return false, { error = login_err.error }
     end
 
     local username = login_status.username
@@ -580,13 +532,10 @@ function AO3DownloaderClient:getWorksFromAccountHistory(marked_for_later, page_n
         page_no
     )
 
-    local request_result, html_body = HTTP.get(url)
-
-    if not request_result.success then
-        return false, httpErr("Failed to fetch account history. Status: %1", request_result)
+    local root, err = fetchRoot(url, "fetch account history")
+    if err then
+        return false, err
     end
-
-    local root = htmlparser.parse(html_body)
 
     local searchResult = AO3WebParser:parseAccountHistory(root)
 
@@ -601,13 +550,10 @@ function AO3DownloaderClient:getUserSeries(username, pseud, page_no)
         .. tostring(username) .. ", page no: " .. tostring(page_no))
     local url = T("%1/users/%2/pseuds/%3/series?page=%4", getAO3URL(), username, pseud, page_no)
 
-    local request_result, html_body = HTTP.get(url)
-
-    if not request_result.success then
-        return httpErr("Failed to fetch user series. Status: %1", request_result)
+    local root, err = fetchRoot(url, "fetch user series")
+    if err then
+        return err
     end
-
-    local root = htmlparser.parse(html_body)
 
     return {
         success = true,
@@ -621,13 +567,10 @@ function AO3DownloaderClient:getUserCollections(username, page_no)
         .. tostring(username) .. ", page no: " .. tostring(page_no))
     local url = T("%1/users/%2/collections?page=%3", getAO3URL(), username, page_no)
 
-    local request_result, html_body = HTTP.get(url)
-
-    if not request_result.success then
-        return httpErr("Failed to fetch user collections. Status: %1", request_result)
+    local root, err = fetchRoot(url, "fetch user collections")
+    if err then
+        return err
     end
-
-    local root = htmlparser.parse(html_body)
 
     return {
         success = true,
@@ -699,19 +642,18 @@ function AO3DownloaderClient:searchForUsers(search_query, page_no)
     local url = string.format(
         "%s/people/search?people_search%%5Bquery%%5D=%s&page=%d",
         getAO3URL(),
-        urlEncode(search_query),
+        HTTP.urlEncode(search_query),
         page_no
     )
 
-    local request_result, body = HTTP.get(url)
-
-    if not request_result.success then
-        return httpErr("HTTP user search request failed. Status: %1", request_result)
+    local root, err = fetchRoot(url, "user search request")
+    if err then
+        return err
     end
 
     return {
         success = true,
-        result_users = AO3WebParser:parseUserSearchResults(htmlparser.parse(body)),
+        result_users = AO3WebParser:parseUserSearchResults(root),
     }
 end
 
@@ -724,7 +666,7 @@ function AO3DownloaderClient:searchForCollections(search_query)
     local url = string.format(
         "%s/autocomplete/collection_title?term=%s",
         getAO3URL(),
-        urlEncode(search_query)
+        HTTP.urlEncode(search_query)
     )
 
     local headers = {
@@ -753,17 +695,12 @@ end
 function AO3DownloaderClient:kudosWork(work_id)
     logger.dbg("AO3Downloader.koplugin: Sending kudos to work. Work ID: " .. tostring(work_id))
 
-    local _, login_err = self:requireLogin("kudos works")
-    if login_err then
-        return login_err
+    local _, authenticity_token, auth_err = requireAuth(self, "kudos works", "kudos")
+    if auth_err then
+        return auth_err
     end
 
-    local authenticity_token, token_err = self:requireToken("kudos")
-    if token_err then
-        return token_err
-    end
-
-    local request_result = postForm(T("%1/kudos.js", getAO3URL()), {
+    local request_result = HTTP.postForm(T("%1/kudos.js", getAO3URL()), {
         ["authenticity_token"] = authenticity_token,
         ["kudo[commentable_id]"] = tostring(work_id),
         ["kudo[commentable_type]"] = "Work",
@@ -801,13 +738,10 @@ function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id,
         .. ((chapter_id and ("/chapters/" .. chapter_id)) or ("/works/" .. work_id))
         .. "/comments"
 
-    local request_result, body = HTTP.get(comment_url, { cookies = { ["view_adult"] = "true" } })
-
-    if not request_result.success then
-        return httpErr("Failed to fetch comment comment form. Status: %1", request_result)
+    local html_root, err = fetchRoot(comment_url, "fetch comment form", { cookies = { ["view_adult"] = "true" } })
+    if err then
+        return err
     end
-
-    local html_root = htmlparser.parse(body)
 
     local form = html_root:select("#comment_for_" .. (chapter_id or work_id))[1]
     local token_input = form and form:select("[name='authenticity_token']")[1]
@@ -819,17 +753,14 @@ function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id,
         return fail("Failed to retrieve necessary tokens for commenting from comment form.")
     end
 
-    request_result = postForm(comment_url, {
+    local request_result = HTTP.postForm(comment_url, {
         ["authenticity_token"] = authenticity_token,
         ["comment[pseud_id]"] = pseud_id,
         ["comment[comment_content]"] = comment_content,
         ["controller_name"] = "comments",
         ["commit"] = "Comment",
     }, {
-        headers = {
-            ["Content-Type"] = "application/x-www-form-urlencoded",
-            ["Referer"] = comment_url,
-        },
+        headers = { ["Referer"] = comment_url },
         cookies = {
             ["user_credentials"] = "1",
             ["view_adult"] = "true",
@@ -844,24 +775,15 @@ function AO3DownloaderClient:commentOnWork(comment_content, work_id, chapter_id,
         return httpErr("Failed to post comment. Status: %1", request_result)
     end
 
-    if request_result.response == 1 then
-        return { success = true }
-    end
-
-    return httpErr("Failed to post comment. Status: %1", request_result)
+    return { success = true }
 end
 
 function AO3DownloaderClient:markForLaterWork(work_id, later_or_read)
     logger.dbg("AO3Downloader.koplugin: Marking work. Work ID: " .. tostring(work_id))
 
-    local _, login_err = self:requireLogin("mark work")
-    if login_err then
-        return login_err
-    end
-
-    local authenticity_token, token_err = self:requireToken("marking work")
-    if token_err then
-        return token_err
+    local _, authenticity_token, auth_err = requireAuth(self, "mark work", "marking work")
+    if auth_err then
+        return auth_err
     end
 
     -- Mark As Read True, Mark For Later False
@@ -872,7 +794,7 @@ function AO3DownloaderClient:markForLaterWork(work_id, later_or_read)
         later_or_read and "mark_as_read" or "mark_for_later"
     )
 
-    local request_result = postForm(mark_url, {
+    local request_result = HTTP.postForm(mark_url, {
         ["authenticity_token"] = authenticity_token,
         ["_method"] = "patch",
     })
@@ -887,14 +809,9 @@ end
 function AO3DownloaderClient:setWorkSubscription(work_id, subscription_id)
     logger.dbg("AO3Downloader.koplugin: Setting subscription. Work ID: " .. tostring(work_id))
 
-    local login_status, login_err = self:requireLogin("subscribe")
-    if login_err then
-        return login_err
-    end
-
-    local authenticity_token, token_err = self:requireToken()
-    if token_err then
-        return token_err
+    local login_status, authenticity_token, auth_err = requireAuth(self, "subscribe")
+    if auth_err then
+        return auth_err
     end
 
     local params = {
@@ -911,9 +828,8 @@ function AO3DownloaderClient:setWorkSubscription(work_id, subscription_id)
         url = T("%1/users/%2/subscriptions", getAO3URL(), login_status.username)
     end
 
-    local result, response_text = postForm(url, params, {
+    local result, response_text = HTTP.postForm(url, params, {
         headers = {
-            ["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8",
             ["Accept"] = "application/json, text/javascript, */*; q=0.01",
             ["X-Requested-With"] = "XMLHttpRequest",
             ["X-CSRF-Token"] = authenticity_token,
@@ -949,13 +865,10 @@ function AO3DownloaderClient:getUsersWorkBookmark(work_id)
 
     local url = T("%1/works/%2/bookmarks", getAO3URL(), work_id)
 
-    local result, html_body = HTTP.get(url)
-
-    if not result.success then
-        return httpErr("Failed to fetch bookmark. Status: %1", result)
+    local root, err = fetchRoot(url, "fetch bookmark")
+    if err then
+        return err
     end
-
-    local root = htmlparser.parse(html_body)
 
     local bookmark_trigger_button = root:select("a.bookmark_form_trigger_for_" .. work_id)[1]
     local href = bookmark_trigger_button and bookmark_trigger_button.attributes.href
@@ -964,15 +877,12 @@ function AO3DownloaderClient:getUsersWorkBookmark(work_id)
         return fail("Bookmark not found from this user for work ID: %1", work_id)
     end
 
-    local bookmark_form_url = socket_url.absolute(url, href)
-
-    result, html_body = HTTP.get(bookmark_form_url)
-
-    if not result.success then
-        return httpErr("Failed to fetch bookmark form. Status: %1", result)
+    local bookmark_form_root, form_err = fetchRoot(socket_url.absolute(url, href), "fetch bookmark form")
+    if form_err then
+        return form_err
     end
 
-    local bookmark_data = AO3WebParser:parseUsersWorkBookmark(htmlparser.parse(html_body))
+    local bookmark_data = AO3WebParser:parseUsersWorkBookmark(bookmark_form_root)
 
     return {
         success = true,
@@ -984,14 +894,9 @@ end
 function AO3DownloaderClient:updateBookmark(work_id, bookmark_id, notes, tags, collections, private, rec)
     logger.dbg("AO3Downloader.koplugin: Updating bookmark. Work ID: " .. tostring(work_id))
 
-    local login_status, login_err = self:requireLogin("edit bookmarks")
-    if login_err then
-        return login_err
-    end
-
-    local authenticity_token, token_err = self:requireToken()
-    if token_err then
-        return token_err
+    local login_status, authenticity_token, auth_err = requireAuth(self, "edit bookmarks")
+    if auth_err then
+        return auth_err
     end
 
     local form_data = {
@@ -1021,11 +926,8 @@ function AO3DownloaderClient:updateBookmark(work_id, bookmark_id, notes, tags, c
         form_data["bookmark[pseud_id]"] = tostring(pseud_result.pseud_id)
     end
 
-    local result, body_content = postForm(url, form_data, {
-        headers = {
-            ["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8",
-            ["X-CSRF-Token"] = authenticity_token,
-        },
+    local result, body_content = HTTP.postForm(url, form_data, {
+        headers = { ["X-CSRF-Token"] = authenticity_token },
     })
 
     if result.status == 302 or result.status == 200 then
@@ -1050,26 +952,18 @@ end
 function AO3DownloaderClient:deleteBookmark(bookmark_id)
     logger.dbg("AO3Downloader.koplugin: Deleting bookmark. Bookmark ID: " .. tostring(bookmark_id))
 
-    local _, login_err = self:requireLogin("delete bookmarks")
-    if login_err then
-        return login_err
-    end
-
-    local authenticity_token, token_err = self:requireToken()
-    if token_err then
-        return token_err
+    local _, authenticity_token, auth_err = requireAuth(self, "delete bookmarks")
+    if auth_err then
+        return auth_err
     end
 
     local url = T("%1/bookmarks/%2", getAO3URL(), bookmark_id)
 
-    local result = postForm(url, {
+    local result = HTTP.postForm(url, {
         ["authenticity_token"] = authenticity_token,
         ["_method"] = "delete",
     }, {
-        headers = {
-            ["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8",
-            ["X-CSRF-Token"] = authenticity_token,
-        },
+        headers = { ["X-CSRF-Token"] = authenticity_token },
     })
 
     if result.status == 302 then
