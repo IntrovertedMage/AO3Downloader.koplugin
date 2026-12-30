@@ -2,7 +2,6 @@ local _ = require("gettext")
 local FFIUtil = require("ffi/util")
 local T = FFIUtil.template
 local logger = require("logger")
-local NetworkMgr = require("ui/network/manager")
 local UIManager = require("ui/uimanager")
 local InfoMessage = require("ui/widget/infomessage")
 local ConfirmBox = require("ui/widget/confirmbox")
@@ -249,11 +248,6 @@ function AO3Manager:fetchFanficsByTag(selectedFandom, sortBy)
 end
 
 function AO3Manager:getWorksFromAccountHistory(marked_for_later)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false
-    end
-
     local currentPage = 1
 
     -- Fetch the first page of results
@@ -276,11 +270,6 @@ function AO3Manager:getWorksFromAccountHistory(marked_for_later)
 end
 
 function AO3Manager:executeSearch(filter)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
-    
     local currentPage = 1
 
     -- Fetch the first page of results
@@ -300,10 +289,6 @@ function AO3Manager:executeSearch(filter)
 end
 
 function AO3Manager:searchForUsers(query)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
     local search_results = AO3DownloaderClient:searchForUsers(query)
     if not search_results.success then
         UIManager:show(InfoMessage:new{
@@ -352,10 +337,6 @@ AO3Manager.showUserInfo = Cancellable.wrap(_("Loading profile…"), function(sel
 end)
 
 function AO3Manager:getUserData(username, pseud)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
     local user_data_result = AO3DownloaderClient:getUserData(username, pseud)
     if not user_data_result.success then
         UIManager:show(InfoMessage:new{
@@ -381,10 +362,6 @@ function AO3Manager:getWorksFromUserPage(username, pseud, category, fandom_name)
 end
 
 function AO3Manager:getPseudsForUser(username)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
     local pseuds_result = AO3DownloaderClient:getUserPseuds(username)
     if not pseuds_result.success then
         UIManager:show(InfoMessage:new{
@@ -398,13 +375,6 @@ function AO3Manager:getPseudsForUser(username)
 end
 
 function AO3Manager:getSeriesFromUserPage(username, pseud)
-    local NetworkMgr = require("ui/network/manager")
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
-
-
     local current_page = 1
 
     local series_result = AO3DownloaderClient:getUserSeries(username, pseud, current_page)
@@ -433,11 +403,6 @@ function AO3Manager:getSeriesFromUserPage(username, pseud)
 end
 
 function AO3Manager:getWorksFromUserGifts(username)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false
-    end
-
     local currentPage = 1
 
     -- Fetch the first page of results
@@ -460,12 +425,6 @@ function AO3Manager:getWorksFromUserGifts(username)
 end
 
 function AO3Manager:getCollectionsFromUserPage(username)
-    local NetworkMgr = require("ui/network/manager")
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
-
     local currentPage = 1
 
     local works_result = AO3DownloaderClient:getUserCollections(username, currentPage)
@@ -494,10 +453,6 @@ function AO3Manager:getCollectionsFromUserPage(username)
 end
 
 function AO3Manager:getWorksFromSeries(series_id)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
     local status, searchResult = AO3DownloaderClient:getWorksFromSeries(series_id)
     if not status then
         UIManager:show(InfoMessage:new{
@@ -584,10 +539,6 @@ AO3Manager.giveKudosToWork = Cancellable.wrap(_("Sending kudos…"), function(se
 end)
 
 function AO3Manager:searchForTags(query, type)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false, {}
-    end
     local search_results = AO3DownloaderClient:searchForTags(query, type)
     if not search_results.success then
         UIManager:show(InfoMessage:new{
@@ -599,10 +550,6 @@ function AO3Manager:searchForTags(query, type)
 end
 
 function AO3Manager:checkLoggedIn()
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return
-    end
     local request_result = AO3DownloaderClient:GetSessionStatus()
     if not request_result.success then
         UIManager:show(InfoMessage:new{
@@ -616,11 +563,6 @@ function AO3Manager:checkLoggedIn()
 end
 
 function AO3Manager:loginToAO3(username, password)
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false
-    end
-
     -- Attempt to log in using the Downloader module
     local request_result = AO3DownloaderClient:startLoggedInSession(username, password)
 
@@ -638,11 +580,6 @@ function AO3Manager:loginToAO3(username, password)
 end
 
 function AO3Manager:logoutOfAO3()
-    if not NetworkMgr:isConnected() then
-        NetworkMgr:runWhenConnected()
-        return false
-    end
-
     -- Attempt to log in using the Downloader module
     local request_result = AO3DownloaderClient:endLoggedInSession()
 
