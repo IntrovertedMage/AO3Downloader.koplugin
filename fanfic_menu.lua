@@ -654,6 +654,10 @@ function FanficMenu:onOpenSettings()
         local history = DownloadedFanfics.getAll()
 
         for _, fanfic_item in pairs(history) do
+            if not fanfic_item.path then
+                goto continue
+            end
+
             local current_file_type = fanfic_item.path:match("^.+(%..+)$")
             if not current_file_type then
                 goto continue
