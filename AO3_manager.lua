@@ -78,7 +78,7 @@ function AO3Manager:DownloadFanfic(id)
     local download_request_result = AO3DownloaderClient:downloadFile(url, download_filepath)
     if not download_request_result.success then
         UIManager:show(InfoMessage:new{
-            text = _("Error: failed to download and write file, " .. (download_request_result.error_message or ""))
+            text = _("Error: failed to download and write file, " .. (download_request_result.error or ""))
         })
         return
     end
@@ -153,7 +153,7 @@ function AO3Manager:UpdateFanfic(fanfic, metadataOnly)
     local request_result  = AO3DownloaderClient:getWorkMetadata(fanfic.id)
     if not request_result.success then
         UIManager:show(InfoMessage:new{
-            text = T("Error: failed to fetch updated metadata: %1", request_result.error_message or "Unknown error")
+            text = T("Error: failed to fetch updated metadata: %1", request_result.error or "Unknown error")
         })
         return
     end
