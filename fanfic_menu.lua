@@ -653,15 +653,22 @@ function FanficMenu:onOpenSettings()
     function DownloadedFanfics.sortFanfics()
         local history = DownloadedFanfics.getAll()
 
-
         for _, fanfic_item in pairs(history) do
-            local filename = AO3Manager.GenerateFileName(fanfic_item)
-            local correct_path = Config:readSetting("fanfic_folder_path") .. "/" .. filename .. ".epub"
+            local current_file_type = fanfic_item.path:match("^.+(%..+)$")
+            if not current_file_type then
+                goto continue
+            end
+
+            local logger = require("logger")
+            logger.dbg(fanfic_item)
+            local filename = AO3Manager:generateFileName(fanfic_item)
+            local correct_path = Config:readSetting("fanfic_folder_path") .. "/" .. filename .. current_file_type
+
             DownloadedFanfics.changePath(fanfic_item.id, correct_path, true)
+            ::continue::
         end
 
         DownloadedFanfics.save()
-
     end
 
     local settings_options = {

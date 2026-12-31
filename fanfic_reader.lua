@@ -26,6 +26,14 @@ local FanficReader = {
     current_chapter = nil,
 }
 
+function FanficReader:isHtmlFile()
+    if not self.current_fanfic then
+        return false
+    end
+    local path = tostring(self.current_fanfic.path or "")
+    return path:lower():match("%.html$") ~= nil
+end
+
 function FanficReader:show(options)
 
     if not util.fileExists(options.fanfic.path) then
@@ -227,15 +235,21 @@ function FanficReader:hookWithPriorityOntoReaderUiEvents(ui)
     eventListener.onReaderReady = function()
         self:onReaderReady()
     end
+    eventListener.onEndOfBook = function()
+        self:onEndOfHtmlBook()
+    end
 
     table.insert(ui, 2, eventListener)
 end
 
 function FanficReader:onFinishChapter(chapter_index)
-    if not self.current_fanfic.chapter_data then
+    if self:isHtmlFile() then
         return
     end
-    if self.current_fanfic.chapter_data[chapter_index].read then
+    if not self.current_fanfic or not self.current_fanfic.chapter_data then
+        return
+    end
+    if not self.current_fanfic.chapter_data[chapter_index] or self.current_fanfic.chapter_data[chapter_index].read then
         return
     end
 
@@ -248,7 +262,10 @@ function FanficReader:onFinishChapter(chapter_index)
 end
 
 function FanficReader:onFinishSingleChapterWork()
-    if self.current_fanfic.read then
+    if self:isHtmlFile() then
+        return
+    end
+    if not self.current_fanfic or self.current_fanfic.read then
         return
     end
 
@@ -261,10 +278,18 @@ end
 
 function FanficReader:onPageUpdate(pageno)
     if self.is_showing then
+        if not self.current_fanfic then
+            return
+        end
+
+        if self:isHtmlFile() then
+            return
+        end
+
         if ReaderUI.instance then
             logger.dbg(self.current_fanfic)
             local document_chapter_index = ReaderUI.instance.toc:getTocIndexByPage(pageno)
-            if #self.current_fanfic.chapter_data ~= 0 then
+            if self.current_fanfic.chapter_data and #self.current_fanfic.chapter_data ~= 0 then
                 if
                     document_chapter_index > 1
                     and (document_chapter_index - 1) <= #self.current_fanfic.chapter_data
@@ -279,6 +304,30 @@ function FanficReader:onPageUpdate(pageno)
             end
         end
     end
+end
+
+function FanficReader:onEndOfHtmlBook()
+    if not self.is_showing or not self.current_fanfic or not self:isHtmlFile() then
+        return
+    end
+
+    if not self.current_fanfic.read then
+        UIManager:show(Notification:new({
+            text = "Finished work: " .. tostring(self.current_fanfic.title),
+        }))
+    end
+
+    -- Mark all chapters as read if they exist, then mark the work as read
+    if self.current_fanfic.chapter_data then
+        for chapter_id, chapter in pairs(self.current_fanfic.chapter_data) do
+            if not chapter.read then
+                chapter.read = true
+                DownloadedFanfics.markChapterAsRead(self.current_fanfic.id, chapter_id)
+            end
+        end
+    end
+
+    self.current_fanfic = DownloadedFanfics.markWorkAsRead(self.current_fanfic.id)
 end
 
 --- @private

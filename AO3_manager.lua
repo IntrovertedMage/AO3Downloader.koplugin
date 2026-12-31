@@ -46,10 +46,20 @@ function AO3Manager:DownloadFanfic(id)
     end
 
     -- Extract the EPUB link from the metadata
-    local url = request_result.work_metadata.epub_link
+    local epub_url = request_result.work_metadata.epub_link
+    local html_url = request_result.work_metadata.html_link
+
+    -- use html url as backup
+    local url = epub_url
+    if not url and html_url then
+        url = html_url
+        logger.dbg("AO3Downloader.koplugin: EPUB link not found, using HTML link instead")
+    end
+
+
     if not url then
         UIManager:show(InfoMessage:new{
-            text = _("Error: EPUB link not found for this work")
+            text = _("Error: both HTML and EPUB links not found for this work")
         })
         return
     end
@@ -57,11 +67,18 @@ function AO3Manager:DownloadFanfic(id)
     os.execute("sleep " .. math.random(1, 3))
 
     local filename = self:generateFileName(request_result.work_metadata)
-    -- Download the EPUB file
-    local download_request_result = AO3DownloaderClient:downloadEpub(url, Config:readSetting("fanfic_folder_path") .. "/" .. filename .. ".epub")
+    if epub_url then
+        filename = filename .. ".epub"
+    elseif html_url then
+        filename = filename .. ".html"
+    end
+
+    local download_filepath = Config:readSetting("fanfic_folder_path") .. "/" .. filename
+    -- Download the file
+    local download_request_result = AO3DownloaderClient:downloadFile(url, download_filepath)
     if not download_request_result.success then
         UIManager:show(InfoMessage:new{
-            text = _("Error: failed to download and write EPUB, " .. (download_request_result.error_message or ""))
+            text = _("Error: failed to download and write file, " .. (download_request_result.error_message or ""))
         })
         return
     end
@@ -130,6 +147,8 @@ function AO3Manager:UpdateFanfic(fanfic, metadataOnly)
         return
     end
 
+    local update_status_note
+
     -- Fetch updated metadata for the work
     local request_result  = AO3DownloaderClient:getWorkMetadata(fanfic.id)
     if not request_result.success then
@@ -141,21 +160,57 @@ function AO3Manager:UpdateFanfic(fanfic, metadataOnly)
 
     if not metadataOnly then
         -- Extract the EPUB link from the metadata
-        local url = request_result.work_metadata.epub_link
+        local epub_url = request_result.work_metadata.epub_link
+        local html_url = request_result.work_metadata.html_link
+
+        local url = epub_url
+        if not url and html_url then
+            url = html_url
+            logger.dbg("AO3Downloader.koplugin: EPUB link not found, using HTML link instead")
+        end
+
         if not url then
             UIManager:show(InfoMessage:new {
-                text = _("Error: EPUB link not found for this work")
+                text = _("Error: Both HTML and EPUB links not found for this work")
             })
             return
         end
 
         os.execute("sleep " .. math.random(2, 5)) -- Random delay between 2-5 seconds
 
-        -- Re-download the EPUB file
-        local download_request_result = AO3DownloaderClient:downloadEpub(url, fanfic.path)
+        -- extract the filename from the existing path to maintain consistency
+        local filename = fanfic.path:match("([^/]+)$")
+        local filepath = fanfic.path:match("(.*/)")
+
+        local currentFileType = fanfic.path:match(".+%.(%w+)$")
+
+        if filename then
+            filename = filename:gsub("%.[^%.]+$", "")
+        end
+
+        if epub_url then
+            filename = filename .. ".epub"
+        elseif html_url then
+            filename = filename .. ".html"
+        end
+
+
+        if epub_url and currentFileType ~= "epub" then
+            update_status_note = "Note: Work previously downloaded as html, but now replaced with EPUB."
+        elseif html_url and currentFileType ~= "html" then
+            update_status_note = "Note: Work EPUB not available, work instead downloaded as HTML."
+        end
+
+
+        local download_filepath = filepath .. filename
+
+        -- Re-download the file
+        local download_request_result = AO3DownloaderClient:downloadFile(url, download_filepath)
+
+        fanfic.path = download_filepath
         if not download_request_result.success then
             UIManager:show(InfoMessage:new {
-                text = "Error: failed to download and write updated EPUB"
+                text = "Error: failed to download and write updated file"
             })
             return
         end
@@ -207,11 +262,17 @@ function AO3Manager:UpdateFanfic(fanfic, metadataOnly)
 
 
     DownloadedFanfics.update(fanfic)
-
-    -- Show confirmation dialog
-    UIManager:show(InfoMessage:new{
-        text = T(_("Fanfic '%1' has been updated successfully."), fanfic.title),
-    })
+    if update_status_note then
+        -- Show confirmation dialog with update status note
+        UIManager:show(InfoMessage:new{
+            text = T(_("Fanfic '%1' has been updated successfully. %2"), fanfic.title, update_status_note),
+        })
+    else
+        -- Show confirmation dialog
+        UIManager:show(InfoMessage:new{
+            text = T(_("Fanfic '%1' has been updated successfully."), fanfic.title),
+        })
+    end
 end
 
 function AO3Manager:fetchFanficsByTag(selectedFandom, sortBy)
