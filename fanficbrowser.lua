@@ -63,27 +63,37 @@ end
 
 -- Wrap a widget in an InputContainer that fires callback on tap.
 -- The widget must already have a size so the gesture range can be set.
+-- Returns both the tappable container and the focusable widget for use in focus management.
 local function makeTappable(widget, callback)
     local size = widget:getSize()
-    local container = InputContainer:new{
-        dimen = Geom:new{ w = size.w, h = size.h },
+    local focus_widget = FrameContainer:new{
+        padding = 0,
+        margin = 0,
+        bordersize = 0,
+        focusable = true,
+        focus_border_size = Size.border.thin,
+        focus_inner_border = true,
         widget,
     }
-    if Device:isTouchDevice() then
-        container.ges_events = {
-            Tap = {
-                GestureRange:new{
-                    ges = "tap",
-                    range = container.dimen,
-                },
+    local container = InputContainer:new{
+        dimen = Geom:new{ w = size.w, h = size.h },
+        focus_widget,
+    }
+    -- FocusManager activates focused controls by sending them a synthetic
+    -- tap, including on non-touch devices with a D-pad/select key.
+    container.ges_events = {
+        Tap = {
+            GestureRange:new{
+                ges = "tap",
+                range = container.dimen,
             },
-        }
-        container.onTap = function()
-            callback()
-            return true
-        end
+        },
+    }
+    container.onTap = function()
+        callback()
+        return true
     end
-    return container
+    return container, focus_widget
 end
 
 local function showAuthorInfoCallback(author)
@@ -94,7 +104,7 @@ local function showAuthorInfoCallback(author)
         username = string.match(author, "%((.-)%)")
         pseud = string.match(author, "^(.-)%s*%(")
     end
-    
+
     UIManager:scheduleIn(1, function()
         AO3Manager:showUserInfo(username, pseud)
     end)
@@ -192,7 +202,7 @@ end
 function FanficCardPage:_populateItems(selfCall)
     if not self._card_init_done then return end
 
-    -- When at last loaded fic fetch next page if function is available and not on the last page and sanity check not in a recursive call 
+    -- When at last loaded fic fetch next page if function is available and not on the last page and sanity check not in a recursive call
     if self.show_page == self.pages and self.searchResult.fetchNextPage and self.show_page ~= (self.totalFanfics and self.totalFanfics + (self.searchResult.cover_page and 1 or 0) or nil) and not selfCall then
         UIManager:scheduleIn(1, function()
             local new_fics = self.searchResult.fetchNextPage()
@@ -213,8 +223,11 @@ function FanficCardPage:_populateItems(selfCall)
 
     local fanfic = self.fanfics[self.show_page - (self.searchResult.cover_page and 1 or 0)]
     if fanfic then
-        local card = self:buildCard(fanfic)
+        local card, focusable_items = self:buildCard(fanfic)
         table.insert(self.main_content, card)
+        for _, focus_widget in ipairs(focusable_items) do
+            table.insert(self.layout, { focus_widget })
+        end
     end
 
     -- Nav bar update - identical to KeyValuePage._populateItems
@@ -224,7 +237,7 @@ function FanficCardPage:_populateItems(selfCall)
         else
             self.page_info_text:setText(T(_("Work %1 of %2"), self.show_page - (self.searchResult.cover_page and 1 or 0), self.pages - (self.searchResult.cover_page and 1 or 0)))
         end
-        
+
         self.page_info_text:enable()
 
         self.page_info_left_chev:show()
@@ -240,12 +253,16 @@ function FanficCardPage:_populateItems(selfCall)
         if self.pages < 1 then
             self.page_info_text:setText(_("No items"))
         end
-        
+
         self.page_info_text:disableWithoutDimming()
         self.page_info_left_chev:hide()
         self.page_info_right_chev:hide()
         self.page_info_first_chev:hide()
         self.page_info_last_chev:hide()
+    end
+    if #self.layout > 0 then
+        -- move starting focus point to top
+        self.selected = { x = 1, y = 1 }
     end
 
     UIManager:setDirty(self, function()
@@ -253,7 +270,7 @@ function FanficCardPage:_populateItems(selfCall)
     end)
 end
 
--- Show a dialog listing values in buttons with callbacks. 
+-- Show a dialog listing values in buttons with callbacks.
 -- Used for authors, fandoms, relationships, and characters.
 function FanficCardPage:showPickerDialog(category, values, callback)
 
@@ -303,6 +320,7 @@ end
 --- Build the full card widget for a single fanfic.
 -- Returns a VerticalGroup that fits within the content area established
 -- by the parent KeyValuePage layout.
+-- also returns a list of focusable widgets for use in the page's layout table.
 function FanficCardPage:buildCard(fanfic)
     local content_width = self.item_width
 
@@ -319,6 +337,13 @@ function FanficCardPage:buildCard(fanfic)
 
     local used_height = 0
     local elements = {}
+    local focusable_items = {}
+
+    local function makeCardAction(widget, callback)
+        local tappable, focus_widget = makeTappable(widget, callback)
+        table.insert(focusable_items, focus_widget)
+        return tappable
+    end
 
     local function addElement(widget)
         table.insert(elements, widget)
@@ -419,10 +444,10 @@ function FanficCardPage:buildCard(fanfic)
             height = height,
         }
         if tap_callback then
-            addElement(makeTappable(widget, tap_callback))
+            addElement(makeCardAction(widget, tap_callback))
         elseif display_text ~= full_text then
             -- Text was truncated, tap to expand in a popup
-            addElement(makeTappable(widget, function()
+            addElement(makeCardAction(widget, function()
                 UIManager:show(TextViewer:new{
                     title = _("Full text"),
                     text = full_text,
@@ -490,8 +515,8 @@ function FanficCardPage:buildCard(fanfic)
     end
 
     table.insert(title_group_widgets, author_widget)
-   
-    local title_group_widget = makeTappable(VerticalGroup:new(title_group_widgets), function() self:onTitleTap(fanfic) end)
+
+    local title_group_widget = makeCardAction(VerticalGroup:new(title_group_widgets), function() self:onTitleTap(fanfic) end)
 
     -- warning serious spaghetti related to determining icons from inconsistent metadata
     local rating_paths = {
@@ -620,7 +645,7 @@ function FanficCardPage:buildCard(fanfic)
         elseif fanfic.published then
             table.insert(engagement_parts, "\u{f093} " .. fanfic.published)
         end
-        
+
         if #engagement_parts > 0 then
             addElement(TextBoxWidget:new{
                 text = table.concat(engagement_parts, "   "),
@@ -648,7 +673,7 @@ function FanficCardPage:buildCard(fanfic)
         local tag_section_widget = VerticalGroup:new{}
 
         -- Fandom
-        if #fanfic.fandoms > 0 then 
+        if #fanfic.fandoms > 0 then
             local fandom_full = table.concat(fanfic.fandoms, ", ")
             local fandom_display = truncateToFitLines(fandom_full, stats_face, 3, content_width)
             table.insert(tag_section_widget, TextBoxWidget:new{
@@ -682,7 +707,7 @@ function FanficCardPage:buildCard(fanfic)
                 face = stats_face,
                 width = content_width,
             })
-        end 
+        end
 
         -- Characters
         if #fanfic.characters > 0 then
@@ -722,7 +747,7 @@ function FanficCardPage:buildCard(fanfic)
         end
 
         if fanfic.id then
-            addElement(makeTappable(tag_section_widget,function()
+            addElement(makeCardAction(tag_section_widget,function()
                 self:onTagTap(fanfic)
             end))
 
@@ -761,7 +786,7 @@ function FanficCardPage:buildCard(fanfic)
         padding_top = -Size.padding.large,
         margin = 0,
         card_content,
-    }
+    }, focusable_items
 end
 
 -- Actions when tapping the title area to the right of the icons
@@ -865,12 +890,12 @@ end
 function FanficCardPage:onTagTap(fanfic)
 
     local everythingText = ((fanfic.category and fanfic.category ~= "") and ("(" .. fanfic.category .. ")") or "")
-        .. " " .. table.concat(fanfic.warnings, ", ") 
-        .. ", " .. table.concat(fanfic.relationships, ", ") 
+        .. " " .. table.concat(fanfic.warnings, ", ")
+        .. ", " .. table.concat(fanfic.relationships, ", ")
         .. ", " .. table.concat(fanfic.characters, ", ")
         .. ", " .. table.concat(fanfic.tags, ", ")
 
-    local tagTextViewer 
+    local tagTextViewer
     tagTextViewer = TextViewer:new{
         title = "All Tags",
         text = everythingText,
@@ -953,7 +978,7 @@ end
 
 --- Main entry point - called by main.lua and fanfic_menu.lua
 function FanficBrowser:show(searchResult)
-    
+
     local title = (searchResult.title or "AO3 Works") .. (searchResult.count and (" | " .. searchResult.count .. " " .. (searchResult.count_suffix or "")) or "")
 
     local browse_window = FanficCardPage:new{
