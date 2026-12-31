@@ -63,6 +63,7 @@ end
 
 -- Wrap a widget in an InputContainer that fires callback on tap.
 -- The widget must already have a size so the gesture range can be set.
+-- Returns both the tappable container and the focusable widget for use in focus management.
 local function makeTappable(widget, callback)
     local size = widget:getSize()
     local focus_widget = FrameContainer:new{
@@ -78,7 +79,8 @@ local function makeTappable(widget, callback)
         dimen = Geom:new{ w = size.w, h = size.h },
         focus_widget,
     }
-
+    -- FocusManager activates focused controls by sending them a synthetic
+    -- tap, including on non-touch devices with a D-pad/select key.
     container.ges_events = {
         Tap = {
             GestureRange:new{
@@ -318,6 +320,7 @@ end
 --- Build the full card widget for a single fanfic.
 -- Returns a VerticalGroup that fits within the content area established
 -- by the parent KeyValuePage layout.
+-- also returns a list of focusable widgets for use in the page's layout table.
 function FanficCardPage:buildCard(fanfic)
     local content_width = self.item_width
 
