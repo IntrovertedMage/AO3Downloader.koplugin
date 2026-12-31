@@ -78,19 +78,18 @@ local function makeTappable(widget, callback)
         dimen = Geom:new{ w = size.w, h = size.h },
         focus_widget,
     }
-    if Device:isTouchDevice() then
-        container.ges_events = {
-            Tap = {
-                GestureRange:new{
-                    ges = "tap",
-                    range = container.dimen,
-                },
+
+    container.ges_events = {
+        Tap = {
+            GestureRange:new{
+                ges = "tap",
+                range = container.dimen,
             },
-        }
-        container.onTap = function()
-            callback()
-            return true
-        end
+        },
+    }
+    container.onTap = function()
+        callback()
+        return true
     end
     return container, focus_widget
 end
