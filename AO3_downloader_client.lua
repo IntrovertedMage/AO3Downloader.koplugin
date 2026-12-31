@@ -408,12 +408,12 @@ function AO3DownloaderClient:getWorkMetadata(work_id)
 
 end
 
-function AO3DownloaderClient:downloadEpub(download_link, filepath)
-    logger.dbg("AO3Downloader.koplugin: Downloading EPUB from link: " .. tostring(download_link) .. " to filepath: " .. tostring(filepath))
+function AO3DownloaderClient:downloadFile(download_link, filepath)
+    logger.dbg("AO3Downloader.koplugin: Downloading file from link: " .. tostring(download_link) .. " to filepath: " .. tostring(filepath))
     if not download_link or not download_link:match("^https?://") then
         return {
             success = false,
-            error = T("Invalid or missing URL for EPUB download: %1", tostring(download_link)),
+            error = T("Invalid or missing URL for file download: %1", tostring(download_link)),
         }
     end
 
@@ -426,7 +426,11 @@ function AO3DownloaderClient:downloadEpub(download_link, filepath)
     end
 
     local headers = HTTPQueryHandler:get_default_headers()
-    headers["Accept"] = "application/epub+zip"
+    if download_link:match("%.epub$") then
+        headers["Accept"] = "application/epub+zip"
+    elseif download_link:match("%.html$") then
+        headers["Accept"] = "text/html"
+    end
 
     local request = {
         url = download_link,
@@ -2523,10 +2527,16 @@ function AO3WebParser:parseWorkPage(root)
 
     -- Extract EPUB link
     local epub_link = nil
+    local html_link = nil
     for _, e in ipairs(epubElement) do
         if encodeHelper:parseToCodepoints(e:getcontent()):lower() == "epub" then
             epub_link = getAO3URL() .. e.attributes.href
-            break
+        elseif encodeHelper:parseToCodepoints(e:getcontent()):lower() == "html" then
+            html_link = getAO3URL() .. e.attributes.href
+        end
+
+        if epub_link and html_link then
+            break -- Exit the loop if both links are found
         end
     end
 
@@ -2563,6 +2573,7 @@ function AO3WebParser:parseWorkPage(root)
         chapters = chapters,
         language = language,
         epub_link = epub_link or nil,
+        html_link = html_link or nil,
         hits = hits,
         kudos = kudos,
         comments = comments,
