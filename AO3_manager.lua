@@ -207,13 +207,14 @@ function AO3Manager:UpdateFanfic(fanfic, metadataOnly)
         -- Re-download the file
         local download_request_result = AO3DownloaderClient:downloadFile(url, download_filepath)
 
-        fanfic.path = download_filepath
         if not download_request_result.success then
             UIManager:show(InfoMessage:new {
                 text = "Error: failed to download and write updated file"
             })
             return
         end
+
+        fanfic.path = download_filepath
     end
 
     -- Update the metadata and file path
